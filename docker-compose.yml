@@ -1,0 +1,321 @@
+# ============================================================
+# AI CALLING AGENT - DOCKER COMPOSE
+# ============================================================
+# Layer 1 (Phase 1): Asterisk PBX + Node.js Backend
+# Layer 2 (Phase 2): AI Voice Pipeline
+#   audio-processor → Faster-Whisper STT (CUDA)
+#   llm             → Ollama + Qwen2.5:3b  (CUDA)
+#   tts             → Piper TTS
+#   conversation-engine → Orchestrates STT/LLM/TTS
+#
+# MongoDB: MongoDB Atlas (cloud) — no local container.
+# Network: All services share private bridge network "voip-net".
+#   Fixed IPs:
+#     asterisk           172.20.0.10
+#     backend            172.20.0.30
+#     audio-processor    172.20.0.40
+#     llm                172.20.0.50
+#     tts                172.20.0.60
+#     conversation-engine 172.20.0.70
+# ============================================================
+
+# ── Named Volumes ─────────────────────────────────────────────
+volumes:
+  asterisk-logs:       # Asterisk log files
+    driver: local
+  recordings:          # WAV/GSM call recordings (shared between asterisk + backend)
+    driver: local
+  tts-responses:       # TTS-generated WAV files (shared across tts, asterisk, backend, conversation-engine)
+    driver: local
+  whisper-models:      # Faster-Whisper / HuggingFace model cache (persisted across restarts)
+    driver: local
+  ollama-models:       # Ollama model weights (persisted across restarts — ~2GB for Qwen2.5:3b)
+    driver: local
+
+# ── Custom Bridge Network ─────────────────────────────────────
+networks:
+  voip-net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.20.0.0/24
+
+# ── Services ──────────────────────────────────────────────────
+services:
+
+  # ──────────────────────────────────────────────────────────
+  # SERVICE 1: ASTERISK PBX
+  # ──────────────────────────────────────────────────────────
+  asterisk:
+    image: mlan/asterisk:latest           # Asterisk 20 LTS with PJSIP modules
+    container_name: asterisk
+    restart: unless-stopped
+
+    networks:
+      voip-net:
+        ipv4_address: 172.20.0.10        # Fixed IP so SIP clients always find Asterisk
+
+    ports:
+      # SIP signaling (PJSIP listens on UDP + TCP 5060)
+      - "5060:5060/udp"
+      - "5060:5060/tcp"
+
+      # AMI — Asterisk Manager Interface (Node.js connects here)
+      - "5038:5038"
+
+      # ARI / HTTP — Asterisk REST Interface (Node.js REST API + WebSockets)
+      - "8088:8088"
+
+      # RTP — Real-time Transport Protocol (voice audio)
+      # 101 ports = ~50 simultaneous call legs
+      - "10000-10100:10000-10100/udp"
+
+    # ── Config file mounts ─────────────────────────────────
+    volumes:
+      - ./asterisk/asterisk.conf:/etc/asterisk/asterisk.conf:ro
+      - ./asterisk/pjsip.conf:/etc/asterisk/pjsip.conf:ro
+      - ./asterisk/extensions.conf:/etc/asterisk/extensions.conf:ro
+      - ./asterisk/manager.conf:/etc/asterisk/manager.conf:ro
+      - ./asterisk/modules.conf:/etc/asterisk/modules.conf:ro
+      - ./asterisk/rtp.conf:/etc/asterisk/rtp.conf:ro
+      - ./asterisk/http.conf:/etc/asterisk/http.conf:ro
+      - ./asterisk/ari.conf:/etc/asterisk/ari.conf:ro
+      - ./asterisk/queues.conf:/etc/asterisk/queues.conf:ro
+      - ./asterisk/init.sh:/etc/docker/entry.d/init.sh:ro
+      - asterisk-logs:/var/log/asterisk
+      - recordings:/data/recordings       # Shared with backend service
+      # TTS responses: Asterisk reads WAVs from this path for ARI sound playback
+      # ARI URI: sound:responses/<filename>  →  /var/lib/asterisk/sounds/responses/<filename>
+      - tts-responses:/var/lib/asterisk/sounds/responses
+
+    environment:
+      - TZ=Asia/Kolkata
+
+    healthcheck:
+      test: ["CMD", "asterisk", "-rx", "core show version"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+
+  # ──────────────────────────────────────────────────────────
+  # SERVICE 2: NODE.JS BACKEND
+  # ──────────────────────────────────────────────────────────
+  # Connects to:
+  #   - Asterisk AMI/ARI (inside Docker network via hostname "asterisk")
+  #   - MongoDB Atlas (cloud, via MONGO_URI in .env)
+  #   - conversation-engine (Layer 2 callback target for /play and /transfer)
+  # ──────────────────────────────────────────────────────────
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: backend
+    restart: unless-stopped
+
+    networks:
+      voip-net:
+        ipv4_address: 172.20.0.30
+
+    ports:
+      - "${NODE_PORT:-3000}:3000"          # REST API
+
+    volumes:
+      - recordings:/data/recordings        # Access recordings for metadata
+      # TTS responses: backend ARI service plays WAVs from this shared mount
+      # (Asterisk reads from /var/lib/asterisk/sounds/responses — same volume)
+      - tts-responses:/data/responses
+
+    environment:
+      NODE_ENV: ${NODE_ENV:-development}
+      MONGO_URI: ${MONGO_URI}              # MongoDB Atlas URI from .env
+      AMI_HOST: ${AMI_HOST:-asterisk}
+      AMI_PORT: ${AMI_PORT:-5038}
+      AMI_USERNAME: ${AMI_USERNAME:-admin}
+      AMI_SECRET: ${AMI_SECRET}
+      ARI_HOST: ${ARI_HOST:-asterisk}
+      ARI_PORT: ${ARI_PORT:-8088}
+      ARI_USERNAME: ${ARI_USERNAME:-ari_admin}
+      ARI_SECRET: ${ARI_SECRET:-ariSecretSecure2026!}
+      PORT: ${NODE_PORT:-3000}
+      RECORDINGS_PATH: ${RECORDINGS_PATH:-/data/recordings}
+      LOG_LEVEL: ${LOG_LEVEL:-debug}
+      # Layer 2 AI service URLs
+      AUDIO_PROCESSOR_URL: ${AUDIO_PROCESSOR_URL:-http://audio-processor:5555}
+      CONVERSATION_ENGINE_URL: ${CONVERSATION_ENGINE_URL:-http://conversation-engine:4000}
+
+    # ── Startup order ──────────────────────────────────────
+    depends_on:
+      asterisk:
+        condition: service_healthy
+      conversation-engine:
+        condition: service_started
+
+  # ──────────────────────────────────────────────────────────
+  # SERVICE 3: AUDIO PROCESSOR (Faster-Whisper STT)
+  # ──────────────────────────────────────────────────────────
+  # Receives raw RTP audio from Asterisk via ExternalMedia channel
+  # (UDP ports 9998-10002, internal Docker network only).
+  # Transcribes speech with Faster-Whisper using CUDA on GTX 1650.
+  # Forwards transcriptions to conversation-engine via HTTP.
+  #
+  # Port 5555: HTTP API for session management (start/stop/health)
+  # Ports 9998-10002: UDP RTP audio streams (internal only — NOT host-exposed)
+  # ──────────────────────────────────────────────────────────
+  audio-processor:
+    build:
+      context: ./audio-processor
+      dockerfile: Dockerfile
+    container_name: audio-processor
+    restart: unless-stopped
+
+    networks:
+      voip-net:
+        ipv4_address: 172.20.0.40
+
+    # NO host port mappings — all traffic is internal Docker network.
+    # Asterisk sends RTP audio to audio-processor:9998-10002 within voip-net.
+    # Backend calls audio-processor:5555 HTTP API within voip-net.
+
+    volumes:
+      - whisper-models:/root/.cache/huggingface   # Persist Whisper model weights
+
+    environment:
+      CONVERSATION_ENGINE_URL: http://conversation-engine:4000
+      HUGGINGFACE_HUB_CACHE: /root/.cache/huggingface
+      LOG_LEVEL: info
+      WHISPER_MODEL: base
+      SILENCE_THRESHOLD_MS: ${AI_SILENCE_THRESHOLD_MS:-1000}
+
+    depends_on:
+      - conversation-engine
+
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5555/health')"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s   # Whisper model download takes time on first run
+
+  # ──────────────────────────────────────────────────────────
+  # SERVICE 4: LLM (Ollama + Qwen2.5:3b)
+  # ──────────────────────────────────────────────────────────
+  # Serves Qwen2.5:3b for intent classification, dialogue generation,
+  # and escalation decisions. CUDA-accelerated on GTX 1650 (4GB VRAM).
+  #
+  # Port 11434: Ollama HTTP API (OpenAI-compatible /api/generate endpoint)
+  # Exposed to host for: ollama pull qwen2.5:3b  and manual testing
+  # ──────────────────────────────────────────────────────────
+  llm:
+    image: ollama/ollama:latest
+    container_name: llm
+    restart: unless-stopped
+
+    networks:
+      voip-net:
+        ipv4_address: 172.20.0.50
+
+    ports:
+      - "11434:11434"   # Expose to host for model management: docker exec llm ollama pull qwen2.5:3b
+
+    volumes:
+      - ollama-models:/root/.ollama   # Persist Ollama model weights
+
+    environment:
+      - OLLAMA_HOST=0.0.0.0           # Listen on all interfaces within container
+
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 120s  # Model download on first run takes 5-10 minutes
+
+  # ──────────────────────────────────────────────────────────
+  # SERVICE 5: TTS (Piper Text-to-Speech)
+  # ──────────────────────────────────────────────────────────
+  # Converts LLM text responses into WAV files stored in tts-responses volume.
+  # conversation-engine calls POST /tts with text → gets back WAV path.
+  # backend then plays the WAV via ARI (Asterisk reads from shared volume mount).
+  #
+  # Port 5500: TTS HTTP API (POST /tts, GET /health)
+  # ──────────────────────────────────────────────────────────
+  tts:
+    build:
+      context: ./tts
+      dockerfile: Dockerfile
+    container_name: tts
+    restart: unless-stopped
+
+    networks:
+      voip-net:
+        ipv4_address: 172.20.0.60
+
+    ports:
+      - "5500:5500"   # Expose for direct testing: curl http://localhost:5500/health
+
+    volumes:
+      - tts-responses:/data/responses   # WAV output shared with asterisk + backend
+
+    environment:
+      LOG_LEVEL: info
+
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5500/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
+  # ──────────────────────────────────────────────────────────
+  # SERVICE 6: CONVERSATION ENGINE
+  # ──────────────────────────────────────────────────────────
+  # Orchestrates the full AI call pipeline:
+  #   1. Receives transcriptions from audio-processor
+  #   2. Maintains session context and call history (MongoDB)
+  #   3. Calls Ollama LLM for intent + response generation
+  #   4. Calls Piper TTS to generate WAV files
+  #   5. Calls backend /api/call/play to play WAVs on the channel
+  #   6. Calls backend /api/call/transfer for human escalation
+  #
+  # Port 4000: REST API for session management and transcription ingestion
+  # ──────────────────────────────────────────────────────────
+  conversation-engine:
+    build:
+      context: ./conversation-engine
+      dockerfile: Dockerfile
+    container_name: conversation-engine
+    restart: unless-stopped
+
+    networks:
+      voip-net:
+        ipv4_address: 172.20.0.70
+
+    ports:
+      - "4000:4000"   # Expose for debugging: curl http://localhost:4000/health
+
+    volumes:
+      # Read-only access to TTS responses for health-check validation
+      - tts-responses:/data/responses
+
+    environment:
+      NODE_ENV: development
+      PORT: 4000
+      MONGO_URI: ${MONGO_URI}             # MongoDB Atlas URI from .env
+      OLLAMA_URL: http://llm:11434
+      TTS_URL: http://tts:5500
+      BACKEND_URL: http://backend:3000
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:0.5b}
+      OLLAMA_INTENT_MODEL: ${OLLAMA_INTENT_MODEL:-qwen2.5:0.5b}
+      LOG_LEVEL: debug
+
+    depends_on:
+      - llm
+      - tts
+
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://localhost:4000/health', r => process.exit(r.statusCode === 200 ? 0 : 1))"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s

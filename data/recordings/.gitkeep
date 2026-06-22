@@ -1,0 +1,10 @@
+This directory stores call recordings (WAV files) created by Asterisk's MixMonitor application.
+
+Files are named: call_EXTEN_YYYYMMDD-HHMMSS.wav
+Example: call_1002_20240618-150000.wav
+
+This directory is mounted as a Docker volume shared between:
+  - asterisk container (writes recordings)
+  - backend container  (reads recording paths for MongoDB)
+
+Volume name in docker-compose.yml: recordings

@@ -1,0 +1,38 @@
+# Dependencies
+node_modules/
+backend/node_modules/
+
+# Environment (NEVER commit secrets)
+.env.local
+.env.production
+
+# Recordings (large binary files)
+data/recordings/*.wav
+data/recordings/*.gsm
+data/recordings/*.mp3
+
+# MongoDB data directory (if mounted locally)
+data/mongo/db/
+
+# Logs
+*.log
+logs/
+backend/logs/
+
+# Docker
+.docker/
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editor
+.vscode/settings.json
+.idea/
+*.swp
+*.swo
+
+# Build artifacts
+dist/
+build/
