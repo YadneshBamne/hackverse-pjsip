@@ -38,6 +38,19 @@ const TurnSchema = new Schema(
       type: String,
       default: null,
     },
+    sentiment: {
+      type: String,
+      enum: ['Angry', 'Frustrated', 'Neutral', 'Happy', 'Urgent', null],
+      default: null,
+    },
+    wordTimestamps: [
+      {
+        word: String,
+        start: Number,
+        end: Number,
+        confidence: Number,
+      },
+    ],
   },
   { _id: false }
 );
@@ -111,13 +124,28 @@ const SessionSchema = new Schema(
     },
     sentiment: {
       type: String,
-      enum: ['positive', 'neutral', 'negative', null],
+      enum: ['positive', 'neutral', 'negative', 'Angry', 'Frustrated', 'Happy', 'Urgent', 'Neutral', null],
       default: null,
     },
     grievanceId: {
       type: Schema.Types.ObjectId,
       ref: 'Grievance',
       default: null,
+    },
+    profileMetadata: {
+      type: Schema.Types.Mixed,
+      default: {},
+    },
+    qualityMetrics: {
+      interruptionCount: { type: Number, default: 0 },
+      totalSilenceDurationSec: { type: Number, default: 0 },
+      talkListenRatio: { type: Number, default: 0.5 },
+      avgSttConfidence: { type: Number, default: 0 },
+      latencyBreakdown: {
+        avgSttMs: { type: Number, default: 0 },
+        avgLlmMs: { type: Number, default: 0 },
+        avgTtsMs: { type: Number, default: 0 }
+      }
     },
   },
   {

@@ -16,7 +16,7 @@ const Session = require('../models/Session');
 const logger = require('../utils/logger');
 
 const OLLAMA_URL = 'http://llm:11434';
-const MODEL = process.env.OLLAMA_MODEL || 'qwen2.5:3b';
+const MODEL = process.env.OLLAMA_MODEL || 'qwen2.5:0.5b';
 const SUMMARIZE_TIMEOUT_MS = 20000;
 
 /**
@@ -84,6 +84,7 @@ async function summarizeCall(sessionId) {
         prompt,
         stream: false,
         format: 'json',
+        keep_alive: -1,
         options: {
           temperature: 0.2,
           num_predict: 200,

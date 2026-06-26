@@ -1,0 +1,131 @@
+{
+  "government_schemes": [
+    {
+      "scheme_name": "Lado Laxmi Yojana",
+      "department": "Women and Child Development",
+      "eligibility_criteria": ["Resident of the state", "Family income below 1.8 Lakhs per year", "Female applicant aged 18 to 60"],
+      "benefits": "Monthly financial assistance of Rs. 2100 directly to the bank account of the beneficiary.",
+      "required_documents": ["Aadhaar Card", "Income Certificate", "Family ID card (Parivar Pehchan Patra)", "Bank Account Details"],
+      "language": "en",
+      "content": "Lado Laxmi Yojana offers monthly financial aid of Rs 2100 to female residents aged 18 to 60 with family incomes below 1.8 Lakhs. Requires Aadhaar, Family ID, and income proof."
+    },
+    {
+      "scheme_name": "PM Awas Yojana",
+      "department": "Housing and Urban Affairs",
+      "eligibility_criteria": ["Families without a pucca house", "Income below 3 Lakhs for EWS or 6 Lakhs for LIG", "No family member should own a house in India"],
+      "benefits": "Subsidy up to Rs. 2.67 Lakhs on home loans or direct financial assistance for house construction.",
+      "required_documents": ["Aadhaar Card", "Address Proof", "Income Certificate", "Land Ownership Documents (if applicable)"],
+      "language": "en",
+      "content": "PM Awas Yojana provides housing loan subsidies up to 2.67 Lakhs for EWS and LIG families without a pucca house. Requires Aadhaar, address proof, and income certificate."
+    }
+  ],
+  "municipal_services": [
+    {
+      "service_name": "New Water Connection",
+      "department": "Jal Board / Water Supply Dept",
+      "fee": "Rs. 500 processing fee",
+      "processing_time": "15 working days following site inspection",
+      "contact_point": "Office of the Junior Engineer at the local ward office",
+      "language": "en",
+      "content": "To get a new water connection, apply at the Jal Board. The processing fee is Rs 500. Processing takes 15 working days after the Junior Engineer completes the site inspection."
+    },
+    {
+      "service_name": "Birth Certificate Issuance",
+      "department": "Municipal Health Department",
+      "fee": "Free within 21 days of birth; Rs. 50 late fee up to 1 year; Rs. 100 with magistrate order after 1 year",
+      "processing_time": "7 working days from application date",
+      "contact_point": "Registrar of Births and Deaths at the Municipal Head Office",
+      "language": "en",
+      "content": "Birth certificates are issued by the Municipal Health Department. Free if registered within 21 days. Rs 50 late fee up to 1 year; Rs 100 after 1 year. Takes 7 working days."
+    }
+  ],
+  "grievance_procedures": [
+    {
+      "category": "road",
+      "escalation_path": ["Junior Engineer PWD", "Assistant Engineer PWD", "Executive Engineer PWD"],
+      "typical_resolution_time": "72 hours for potholes; 7 working days for major road repairs",
+      "language": "en",
+      "content": "Road and pothole complaints are routed to PWD. Pothole repairs take 72 hours. Major road resurfacing takes 7 working days. Escalates to PWD Assistant Engineer."
+    },
+    {
+      "category": "water",
+      "escalation_path": ["Ward Inspector", "Assistant Engineer Water", "Executive Engineer Water"],
+      "typical_resolution_time": "24 hours for water supply leakage; 48 hours for contaminated water supply",
+      "language": "en",
+      "content": "Water complaints go to Jal Board. Leakages resolved in 24 hours. Contaminated water supply issues resolved in 48 hours. Escalates to AE Water if unresolved."
+    },
+    {
+      "category": "electricity",
+      "escalation_path": ["Substation Operator", "Junior Engineer Electricity", "Assistant Engineer Electricity"],
+      "typical_resolution_time": "12 hours for transformer failure; 4 hours for power cuts and phase faults",
+      "language": "en",
+      "content": "Electricity complaints go to Distribution Board. Power cuts resolved in 4 hours. Transformer failures take 12 hours. Escalates to JE Electricity."
+    }
+  ],
+  "citizen_documents": [
+    {
+      "document_name": "Income Certificate",
+      "issuing_authority": "Revenue Department (Tehsildar Office)",
+      "documents_required": ["Aadhaar Card", "Ration Card", "Salary Slip or Form 16", "Affidavit declaring family income"],
+      "fees": "Rs. 30 application fee",
+      "validity_period": "1 year from the date of issue",
+      "language": "en",
+      "content": "Income Certificate is issued by the Revenue Department (Tehsildar) for Rs 30. Valid for 1 year. Requires Aadhaar, Ration Card, salary slip/Form 16, and affidavit."
+    },
+    {
+      "document_name": "Domicile Certificate",
+      "issuing_authority": "Revenue Department (Sub-Divisional Magistrate)",
+      "documents_required": ["Proof of continuous residence for 15 years", "Aadhaar Card", "Birth Certificate or School Leaving Certificate"],
+      "fees": "Rs. 50 application fee",
+      "validity_period": "Lifetime (unless address changes outside the state)",
+      "language": "en",
+      "content": "Domicile Certificate is issued by the SDM office for Rs 50. Lifetime validity. Requires Aadhaar, birth certificate, and proof of 15 years of residency."
+    }
+  ],
+  "ticket_lifecycle": [
+    {
+      "status_step": "open",
+      "description": "Complaint registered successfully. Ticket ID generated and assigned to the primary department inspector.",
+      "action_required_by_citizen": "None. Wait for department assignment update.",
+      "language": "en",
+      "content": "Ticket status 'open' means the complaint is registered, ticket ID is generated, and assignment to the department inspector is underway. No citizen action is required."
+    },
+    {
+      "status_step": "in_progress",
+      "description": "The assigned officer has acknowledged the ticket and site inspection or physical work has commenced.",
+      "action_required_by_citizen": "Cooperate with the field engineer if they call for location details or site access.",
+      "language": "en",
+      "content": "Ticket status 'in progress' means the officer has acknowledged the complaint and work or site inspection has started. Keep your contact number active."
+    },
+    {
+      "status_step": "resolved",
+      "description": "The issue has been physically fixed and marked closed by the department engineer.",
+      "action_required_by_citizen": "Verify the resolution. If unsatisfied, request call reopen within 48 hours.",
+      "language": "en",
+      "content": "Ticket status 'resolved' means work is completed. If you are not satisfied, you can call back and request to reopen the ticket within 48 hours."
+    }
+  ],
+  "faq_knowledge": [
+    {
+      "question": "What is the penalty for late property tax payment?",
+      "answer": "A late payment interest charge of 1% per month is added to the outstanding property tax principal.",
+      "category": "tax",
+      "language": "en",
+      "content": "Delayed property tax payments are subject to a penalty interest rate of 1% per month calculated on the unpaid tax balance."
+    },
+    {
+      "question": "How can I check my grievance status?",
+      "answer": "Call the helpline and select option 2, or dial extension 900 and say 'check my ticket status' followed by your ticket ID or registered phone number.",
+      "category": "grievance",
+      "language": "en",
+      "content": "Check grievance status by dialing extension 900 and saying 'check status' or providing your registered phone number or GRV ticket ID."
+    },
+    {
+      "question": "Who do I contact for street light issues?",
+      "answer": "Street light complaints should be registered under the Sanitation and Public Lighting Department of the Municipal Corporation.",
+      "category": "lighting",
+      "language": "en",
+      "content": "Street light problems are handled by the Public Lighting Department. Dial 900 or file under the sanitation category to register the issue."
+    }
+  ]
+}

@@ -416,9 +416,49 @@ async function playResponseOnChannel(channelId, wavPath) {
         filename,
         playbackId: playback ? playback.id : 'n/a'
       });
+
+      // Track the active playback ID for barge-in cancellation
+      const session = activeSessions.get(channelId);
+      if (session && playback) {
+        session.activePlaybackId = playback.id;
+      }
+
       resolve(playback);
     });
   });
+}
+
+/**
+ * Halts any active audio playback on the channel immediately.
+ * Required for Phase 2 (Barge-in / Interruption handling).
+ *
+ * @param {string} channelId
+ * @returns {Promise<void>}
+ */
+async function cancelResponseOnChannel(channelId) {
+  const session = activeSessions.get(channelId);
+  if (!session || !session.activePlaybackId) {
+    logger.debug('⏹️  ARI: No active playback to cancel', { channelId });
+    return;
+  }
+
+  const playbackId = session.activePlaybackId;
+  session.activePlaybackId = null; // Clear immediately to avoid duplicates
+
+  if (!ariClientInstance) {
+    throw new Error('ARI client not connected');
+  }
+
+  logger.info('⏹️  ARI: Cancelling active playback', { channelId, playbackId });
+  try {
+    await ariClientInstance.playbacks.stop({ playbackId });
+    logger.info('✅ ARI: Playback cancelled successfully', { channelId, playbackId });
+  } catch (err) {
+    // Playback might have already finished naturally
+    logger.debug('⚠️  ARI: Playback cancellation request skipped (likely already stopped)', {
+      channelId, playbackId, error: err.message
+    });
+  }
 }
 
 // ============================================================
@@ -544,5 +584,6 @@ module.exports = {
   isAriConnected,
   getAriInstance,
   playResponseOnChannel,
+  cancelResponseOnChannel,
   transferChannelToQueue
 };

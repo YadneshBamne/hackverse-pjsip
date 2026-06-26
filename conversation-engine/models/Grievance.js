@@ -39,7 +39,12 @@ const GrievanceSchema = new Schema(
         'education',
         'corruption',
         'noise',
-        'other',
+        'drainage',
+        'streetlight',
+        'garbage',
+        'encroachment',
+        'public_transport',
+        'other'
       ],
       default: 'other',
     },
@@ -70,9 +75,42 @@ const GrievanceSchema = new Schema(
     },
     status: {
       type: String,
-      enum: ['open', 'in_progress', 'resolved', 'closed'],
+      enum: ['open', 'assigned', 'in_progress', 'resolved', 'closed'],
       default: 'open',
     },
+    assignedTo: {
+      type: String,
+      default: null,
+    },
+    slaDeadline: {
+      type: Date,
+      default: null,
+    },
+    escalationLevel: {
+      type: Number,
+      default: 0,
+    },
+    isDuplicate: {
+      type: Boolean,
+      default: false,
+    },
+    parentTicketId: {
+      type: String,
+      default: null,
+    },
+    isRepeatCaller: {
+      type: Boolean,
+      default: false,
+    },
+    auditLog: [
+      {
+        fromStatus: String,
+        toStatus: String,
+        changedBy: String,
+        reason: String,
+        timestamp: { type: Date, default: Date.now },
+      },
+    ],
     language: {
       type: String,
       default: 'en',

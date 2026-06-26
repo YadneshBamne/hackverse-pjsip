@@ -31,6 +31,14 @@ volumes:
     driver: local
   ollama-models:       # Ollama model weights (persisted across restarts — ~2GB for Qwen2.5:3b)
     driver: local
+  qdrant-data:         # Qdrant vector database storage
+    driver: local
+  prometheus-data:     # Prometheus metrics collection storage
+    driver: local
+  grafana-data:        # Grafana dashboards storage
+    driver: local
+  mongo-data:          # MongoDB local storage
+    driver: local
 
 # ── Custom Bridge Network ─────────────────────────────────────
 networks:
@@ -184,7 +192,7 @@ services:
       CONVERSATION_ENGINE_URL: http://conversation-engine:4000
       HUGGINGFACE_HUB_CACHE: /root/.cache/huggingface
       LOG_LEVEL: info
-      WHISPER_MODEL: base
+      WHISPER_MODEL: small
       SILENCE_THRESHOLD_MS: ${AI_SILENCE_THRESHOLD_MS:-1000}
 
     depends_on:
@@ -223,6 +231,15 @@ services:
 
     environment:
       - OLLAMA_HOST=0.0.0.0           # Listen on all interfaces within container
+      - OLLAMA_KEEP_ALIVE=-1
+
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
 
     healthcheck:
       test: ["CMD", "ollama", "list"]
@@ -297,6 +314,8 @@ services:
     volumes:
       # Read-only access to TTS responses for health-check validation
       - tts-responses:/data/responses
+      - ./conversation-engine:/app
+      - /app/node_modules
 
     environment:
       NODE_ENV: development
@@ -319,3 +338,67 @@ services:
       timeout: 10s
       retries: 5
       start_period: 30s
+
+  # ──────────────────────────────────────────────────────────
+  # SERVICE 7: QDRANT (Vector Database for RAG)
+  # ──────────────────────────────────────────────────────────
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: qdrant
+    restart: unless-stopped
+    networks:
+      voip-net:
+        ipv4_address: 172.20.0.80
+    ports:
+      - "6333:6333"
+      - "6334:6334"
+    volumes:
+      - qdrant-data:/qdrant/storage
+
+  # ──────────────────────────────────────────────────────────
+  # SERVICE 8: PROMETHEUS (Metrics Collector)
+  # ──────────────────────────────────────────────────────────
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    restart: unless-stopped
+    networks:
+      voip-net:
+        ipv4_address: 172.20.0.90
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+
+  # ──────────────────────────────────────────────────────────
+  # SERVICE 9: GRAFANA (Dashboard Visualizer)
+  # ──────────────────────────────────────────────────────────
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    restart: unless-stopped
+    networks:
+      voip-net:
+        ipv4_address: 172.20.0.95
+    ports:
+      - "3001:3000"
+    volumes:
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      - prometheus
+
+  # ──────────────────────────────────────────────────────────
+  # SERVICE 10: MONGO (Local Database for offline stability)
+  # ──────────────────────────────────────────────────────────
+  mongo:
+    image: mongo:7.0
+    container_name: mongo
+    restart: unless-stopped
+    networks:
+      voip-net:
+        ipv4_address: 172.20.0.20
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo-data:/data/db

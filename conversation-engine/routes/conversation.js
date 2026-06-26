@@ -29,31 +29,126 @@ const { detectLanguage } = require('../services/languageDetector');
 const systemPrompts = require('../prompts/system');
 const logger = require('../utils/logger');
 
+const CallerProfile = require('../models/CallerProfile');
+const Session = require('../models/Session');
+const Grievance = require('../models/Grievance');
+const { searchKnowledge } = require('../services/qdrantClient');
+const { calculatePriority } = require('../services/priorityEngine');
+const { checkSafety } = require('../services/safetyLayer');
+const { handleWorkflow } = require('../services/taskManager');
+const { generateHandoffBrief } = require('../services/generateHandoff');
+const websocket = require('../services/websocket');
+const Notification = require('../models/Notification');
+
 const OLLAMA_URL = 'http://llm:11434';
 const TTS_URL = 'http://tts:5500';
 const MODEL = process.env.OLLAMA_MODEL || 'qwen2.5:0.5b';
-const INTENT_MODEL = process.env.OLLAMA_INTENT_MODEL || 'qwen2.5:0.5b';
 const MAX_TOKENS = parseInt(process.env.OLLAMA_MAX_TOKENS) || 150;
-const LLM_TIMEOUT_MS = 45000;  // 45s — accounts for cold model load (~8s) + generation
-const TTS_TIMEOUT_MS = 10000;
+const LLM_TIMEOUT_MS = 60000;   // increased: 60s for cold model load
+const TTS_TIMEOUT_MS = 20000;   // increased: 20s for Piper first-load
 const LOW_CONFIDENCE_THRESHOLD = 0.25;
 
-// ── Hardcoded greeting texts (instant playback, no LLM) ──────────────────────
+// Prometheus Metrics Store
+const metrics = {
+  callsTotal: 0,
+  callsActive: 0,
+  asrLatencySum: 0,
+  asrLatencyCount: 0,
+  llmLatencySum: 0,
+  llmLatencyCount: 0,
+  ttsLatencySum: 0,
+  ttsLatencyCount: 0,
+};
+
+// Emergency Categories and Keywords
+const EMERGENCY_REGEX = {
+  fire: /(आग|जल रहा|fire|burning|smoke|धुआं)/i,
+  medical: /(hospital|अस्पताल|ambulance|एम्बुलेंस|accident|चोट|accident|अपघात)/i,
+  electrocution: /(electricity spark|current|बिजली का झटका|वायर टूटा|sparking|शॉर्ट सर्किट)/i,
+  water_contamin: /(जहर|poison|chemical water|केमिकल पानी|गंदा पानी पीकर बीमार)/i,
+  violence: /(fight|मारपीट|दंगा|danga|खून|blood)/i
+};
+
+/**
+ * Checks caller input for active emergency markers.
+ */
+async function checkEmergency(text, session) {
+  // 1. Fast-path regex check
+  for (const [category, regex] of Object.entries(EMERGENCY_REGEX)) {
+    if (regex.test(text)) {
+      return { isEmergency: true, category };
+    }
+  }
+
+  // 2. Slow-path LLM check
+  const lowerText = text.toLowerCase();
+  const emergencyKeywords = ['emergency', 'danger', 'hazard', 'crisis', 'accident', 'khatra', 'mushkil', 'madad'];
+  const hasKeyword = emergencyKeywords.some(kw => lowerText.includes(kw));
+  if (!hasKeyword) {
+    return { isEmergency: false, category: 'None' };
+  }
+
+  try {
+    const prompt = `Determine if the citizen's message reports an active emergency. Emergency categories: Fire, Medical Emergency, Accident, Crime, Violence, Flood, Electrocution, Water Contamination. If it is NOT an emergency, classify it as "None". Respond with ONLY a valid JSON object matching format: {"isEmergency": true, "category": "Fire"}\n\nUtterance: "${text}"\nOutput:`;
+    const response = await axios.post(`${OLLAMA_URL}/api/generate`, {
+      model: MODEL,
+      prompt: prompt,
+      stream: false,
+      format: 'json',
+      keep_alive: -1,
+      options: {
+        temperature: 0.1,
+        num_predict: 50,
+        num_thread: 6
+      }
+    }, { timeout: 3500 });
+
+    const data = JSON.parse((response.data?.response || '{}').trim());
+    if (data.isEmergency && data.category && data.category !== 'None') {
+      if (data.category === 'Water Contamination' || data.category.toLowerCase().includes('water')) {
+        const threatKeywords = ['poison', 'toxic', 'chemical', 'sick', 'vomit', 'hospital', 'die', 'death', 'kill'];
+        const hasThreat = threatKeywords.some(kw => lowerText.includes(kw));
+        if (!hasThreat) {
+          return { isEmergency: false, category: 'None' };
+        }
+      }
+      return { isEmergency: true, category: data.category };
+    }
+  } catch (err) {
+    logger.debug(`[Emergency] LLM check failed (non-fatal): ${err.message}`);
+  }
+
+  return { isEmergency: false, category: 'None' };
+}
+
+/**
+ * Classifies caller turn sentiment using the local Qwen LLM.
+ */
+async function classifySentiment(text, language = 'en') {
+  if (!text || text.trim() === '') return 'Neutral';
+  const clean = text.toLowerCase();
+  
+  // Fast offline heuristic mapping to save LLM calls
+  const angryKeywords = ['angry', 'worst', 'bad', 'shame', 'useless', 'nonsense', 'furious', 'irritated', 'kharab', 'bakwas', 'shikayat', 'खराब', 'बकवास', 'शिकायत', 'त्रास', 'त्रासदायक'];
+  const urgentKeywords = ['urgent', 'emergency', 'fast', 'quick', 'asap', 'turant', 'jaldi', 'तात्काळ', 'लवकर', 'तुरंत', 'जल्दी'];
+  const happyKeywords = ['happy', 'good', 'nice', 'great', 'thank', 'dhanyawad', 'shukriya', 'आभारी', 'धन्यवाद', 'शुक्रिया'];
+  
+  if (angryKeywords.some(kw => clean.includes(kw))) return 'Frustrated';
+  if (urgentKeywords.some(kw => clean.includes(kw))) return 'Urgent';
+  if (happyKeywords.some(kw => clean.includes(kw))) return 'Happy';
+  
+  return 'Neutral';
+}
+
+// Hardcoded greeting texts (instant playback, no LLM)
 const GREETINGS = {
   en: 'Hello! Welcome to the Government Helpline. How can I assist you today?',
-  hi: 'नमस्ते! सरकारी हेल्पलाइन में आपका स्वागत है। मैं आपकी कैसे मदद कर सकता हूँ?',
-  mr: 'नमस्कार! शासकीय हेल्पलाइनमध्ये आपले स्वागत आहे. मी आपली कशी मदत करू शकतो?',
+  hi: 'नमस्ते! सरकारी हेल्पलाइन में आपका स्वागत है। मैं आपकी कैसे मदद कर सकती हूँ?',
+  mr: 'नमस्कार! शासकीय हेल्पलाइनमध्ये आपले स्वागत आहे. मी आपली कशी मदत करू शकते?',
 };
 
 /**
  * Calls TTS service to synthesize text and returns the WAV file path.
- * Returns null on failure (caller should handle gracefully).
- *
- * @param {string} text
- * @param {string} language
- * @param {string} sessionId
- * @param {number} turnId
- * @returns {Promise<string|null>} wavPath
  */
 async function synthesizeSpeech(text, language, sessionId, turnId) {
   try {
@@ -70,32 +165,71 @@ async function synthesizeSpeech(text, language, sessionId, turnId) {
 }
 
 /**
- * Generates an LLM response for the given conversation context.
- *
- * @param {string} systemPrompt - Language-appropriate system prompt
- * @param {string} context      - Last N turns as formatted text
- * @param {string} userMessage  - Latest caller utterance
- * @returns {Promise<string>} LLM response text
+ * Verifies that the LLM response is factually grounded in the RAG-injected context.
+ * IMPORTANT: Only applies when kbContext is present AND response references specific scheme/service terms.
+ * Returns a warning string if potentially hallucinating, null if clean.
+ * Does NOT block the response — caller decides what to do with the warning.
  */
-async function generateLLMResponse(systemPrompt, context, userMessage, language = 'en') {
-  // Language instruction appended to ensure the LLM answers in the correct language
+function verifyFactualAccuracy(responseText, enhancedSystemPrompt, contextHistory) {
+  if (!enhancedSystemPrompt || !contextHistory) return null;
+
+  // Only check key named entities (schemes, services) — never block on numbers alone
+  const keyTerms = [
+    'Lado Laxmi', 'Awas Yojana', 'PM Kisan', 'MNREGA', 'Ayushman',
+    'Tehsildar', 'Birth Certificate', 'Death Certificate', 'Ration Card'
+  ];
+  const searchSpace = (enhancedSystemPrompt + '\n' + (contextHistory || '')).toLowerCase();
+
+  for (const term of keyTerms) {
+    if (
+      responseText.toLowerCase().includes(term.toLowerCase()) &&
+      !searchSpace.includes(term.toLowerCase())
+    ) {
+      logger.warn(`[Hallucination Check] Response may hallucinate key term "${term}" — not in RAG context.`);
+      return `hallucinated_term:${term}`;
+    }
+  }
+  return null;  // clean
+}
+
+/**
+ * Generates an LLM response for the given conversation context.
+ */
+async function generateLLMResponse(systemPrompt, context, userMessage, language = 'en', instructionOverride = '') {
   const langInstructions = {
-    hi: 'IMPORTANT: Respond ONLY in Hindi (Devanagari script). Do not use English.',
-    mr: 'IMPORTANT: Respond ONLY in Marathi (Devanagari script). Do not use English.',
+    hi: 'महत्वपूर्ण नियम: केवल और केवल हिंदी (देवनागरी लिपि) में उत्तर दें। अंग्रेजी (English) का एक भी शब्द या अक्षर उपयोग न करें। सभी शब्दों का देवनागरी में अनुवाद करें।',
+    mr: 'महत्त्वाचे नियम: केवळ आणि केवळ मराठी (देवनागरी लिपी) मध्ये उत्तर द्या. इंग्रजी (English) चा एकही शब्द किंवा अक्षर वापरू नका।',
     en: 'IMPORTANT: Respond in clear, simple English.',
   };
   const langInstruction = langInstructions[language] || langInstructions.en;
 
-  // Build the full prompt: system + language instruction + history + latest user message
+  const labels = {
+    hi: { caller: 'नागरिक', assistant: 'सहायिका' },
+    mr: { caller: 'नागरिक', assistant: 'सहाय्यक' },
+    en: { caller: 'Caller', assistant: 'Assistant' }
+  };
+  const lbl = labels[language] || labels.en;
+
+  // Replace labels in context if language is Hindi or Marathi
+  let formattedContext = context || '';
+  if (language === 'hi' || language === 'mr') {
+    formattedContext = formattedContext
+      .replace(/User:/g, `${lbl.caller}:`)
+      .replace(/Assistant:/g, `${lbl.assistant}:`)
+      .replace(/Caller:/g, `${lbl.caller}:`);
+  }
+
   const fullPrompt = [
     systemPrompt,
     '',
     langInstruction,
     '',
-    context ? `Conversation so far:\n${context}` : '',
+    instructionOverride ? `Current Action: ${instructionOverride}` : '',
     '',
-    `Caller: ${userMessage}`,
-    'Assistant:',
+    formattedContext ? `Conversation so far:\n${formattedContext}` : '',
+    '',
+    `${lbl.caller}: ${userMessage}`,
+    `${lbl.assistant}:`,
   ]
     .filter((line) => line !== undefined)
     .join('\n')
@@ -107,10 +241,12 @@ async function generateLLMResponse(systemPrompt, context, userMessage, language 
       model: MODEL,
       prompt: fullPrompt,
       stream: false,
+      keep_alive: -1,
       options: {
         temperature: 0.5,
         num_predict: MAX_TOKENS,
-        stop: ['\nCaller:', '\nUser:', '\n\n', 'Caller:', 'User:'],
+        num_thread: 6,
+        stop: [`\n${lbl.caller}:`, `\nUser:`, `\n\n`, `${lbl.caller}:`, `User:`],
       },
     },
     {
@@ -119,14 +255,12 @@ async function generateLLMResponse(systemPrompt, context, userMessage, language 
     }
   );
 
-  const text =
-    response.data?.response || response.data?.message?.content || '';
+  const text = response.data?.response || response.data?.message?.content || '';
   return text.trim();
 }
 
 // ────────────────────────────────────────────────────────────────────────────────
 // POST /session/start
-// Initialises a new call session and plays a language-appropriate greeting.
 // ────────────────────────────────────────────────────────────────────────────────
 router.post('/session/start', async (req, res) => {
   const { sessionId, callerId, channelId } = req.body;
@@ -136,8 +270,20 @@ router.post('/session/start', async (req, res) => {
   }
 
   try {
-    // Default to English; language will update after first transcript
+    metrics.callsTotal++;
+    metrics.callsActive++;
+
     const language = 'en';
+
+    let profile = await CallerProfile.findOne({ callerId });
+    if (!profile) {
+      profile = new CallerProfile({
+        callerId,
+        citizenName: callerId === '1001' ? 'Rahul' : null,
+        preferredLanguage: 'en'
+      });
+      await profile.save();
+    }
 
     const session = await sessionManager.createSession(
       sessionId,
@@ -146,17 +292,23 @@ router.post('/session/start', async (req, res) => {
       language
     );
 
-    // Record analytics
     await analyticsAggregator.recordCallStart();
 
-    // Synthesize greeting
     const greetingText = GREETINGS[language];
     const wavPath = await synthesizeSpeech(greetingText, language, sessionId, 0);
 
-    // Add greeting as assistant turn
     await sessionManager.addTurn(sessionId, 'assistant', greetingText, 'greeting', 1.0, language);
 
     logger.info(`[Conversation] Session started: ${sessionId} | caller: ${callerId} | channel: ${channelId}`);
+
+    websocket.broadcastCallUpdate('call_started', {
+      sessionId,
+      callerId,
+      channelId,
+      language,
+      startTime: session.startTime,
+      status: 'active'
+    });
 
     return res.json({
       sessionId,
@@ -172,29 +324,121 @@ router.post('/session/start', async (req, res) => {
 
 // ────────────────────────────────────────────────────────────────────────────────
 // POST /conversation/transcript
-// Main conversation loop: processes caller transcript through the full AI pipeline.
 // ────────────────────────────────────────────────────────────────────────────────
 router.post('/conversation/transcript', async (req, res) => {
-  const { sessionId, transcript, language: bodyLanguage, isFinal } = req.body;
+  const { sessionId, transcript, language: bodyLanguage, isFinal, asrLatencyMs } = req.body;
 
   if (!sessionId || !transcript) {
     return res.status(400).json({ error: 'sessionId and transcript are required' });
   }
 
   try {
-    // 1. Retrieve session
     const session = await sessionManager.getSession(sessionId);
     if (!session) {
       return res.status(404).json({ error: `Session not found: ${sessionId}` });
+    }
+    if (session.status === 'escalated') {
+      // Session was previously escalated — don't leave caller in silence
+      const transferMessages = {
+        en: 'You are being connected to a human agent. Please hold on for a moment.',
+        hi: 'आपको एक मानव अधिकारी से जोड़ा जा रहा है। कृपया एक क्षण रुकें।',
+        mr: 'आपल्याला एका मानवी अधिकाऱ्याशी जोडले जात आहे. कृपया एक क्षण थांबा.',
+      };
+      const lang = session.language || 'en';
+      const responseText = transferMessages[lang] || transferMessages.en;
+      const wavPath = await synthesizeSpeech(responseText, lang, sessionId, session.turns.length + 99);
+      if (wavPath) {
+        try {
+          const backendUrl = process.env.BACKEND_URL || 'http://backend:3000';
+          await axios.post(`${backendUrl}/api/call/play`, { channelId: session.channelId, wavPath }, { timeout: 5000 });
+        } catch (playErr) { /* non-fatal */ }
+      }
+      return res.json({ action: 'escalate', reason: 'session_already_escalated', sessionId });
     }
     if (session.status !== 'active') {
       return res.status(409).json({ error: `Session ${sessionId} is not active (status: ${session.status})` });
     }
 
-    // 2. Detect / update language
+    if (asrLatencyMs !== undefined) {
+      metrics.asrLatencySum += asrLatencyMs / 1000;
+      metrics.asrLatencyCount++;
+    }
+
+    // 1. Safety Abuse Filter
+    const safety = await checkSafety(transcript, session);
+    if (!safety.safe) {
+      if (safety.action === 'warning') {
+        const wavPath = await synthesizeSpeech(safety.responseText, session.language, sessionId, session.turns.length);
+        if (wavPath) {
+          try {
+            const backendUrl = process.env.BACKEND_URL || 'http://backend:3000';
+            await axios.post(`${backendUrl}/api/call/play`, { channelId: session.channelId, wavPath }, { timeout: 5000 });
+          } catch (playErr) {
+            logger.error(`[Conversation] Play warning failed: ${playErr.message}`);
+          }
+        }
+        return res.json({
+          action: 'continue',
+          responseText: safety.responseText,
+          responseWav: wavPath,
+          sessionId
+        });
+      } else if (safety.action === 'escalate') {
+        session.escalationReason = safety.reason;
+        await generateHandoffBrief(session);
+        await escalationManager.triggerEscalation(sessionId, session.channelId, safety.reason);
+        return res.json({
+          action: 'escalate',
+          reason: safety.reason,
+          sessionId
+        });
+      }
+    }
+
+    // 2. Emergency Detection System
+    const emergency = await checkEmergency(transcript, session);
+    if (emergency.isEmergency) {
+      logger.info(`[Emergency] Crisis detected! Category: ${emergency.category}`);
+      session.escalationReason = `emergency_${emergency.category}`;
+      session.status = 'escalated';
+      await session.save();
+
+      const backendUrl = process.env.BACKEND_URL || 'http://backend:3000';
+      const playText = {
+        en: 'Emergency detected. Transferring your call to the emergency response team immediately.',
+        hi: 'आपातकालीन स्थिति पाई गई है। आपका कॉल तुरंत आपातकालीन टीम को ट्रांसफर किया जा रहा है।',
+        mr: 'आणीबाणीची परिस्थिती आढळली आहे. आपला कॉल त्वरित आपत्कालीन विभागाकडे वर्ग केला जात आहे.'
+      };
+      
+      const responseText = playText[session.language] || playText.en;
+      const wavPath = await synthesizeSpeech(responseText, session.language, sessionId, session.turns.length);
+      
+      if (wavPath) {
+        try {
+          await axios.post(`${backendUrl}/api/call/play`, { channelId: session.channelId, wavPath }, { timeout: 5000 });
+          await new Promise(r => setTimeout(r, 2000));
+        } catch (playErr) {
+          logger.error(`[Emergency] Play announcement failed: ${playErr.message}`);
+        }
+      }
+
+      try {
+        await axios.post(`${backendUrl}/api/call/transfer`, { channelId: session.channelId, targetExtension: '800' }, { timeout: 5000 });
+      } catch (transErr) {
+        logger.error(`[Emergency] Call transfer to human queue failed: ${transErr.message}`);
+      }
+
+      return res.json({
+        action: 'escalate',
+        reason: `emergency_${emergency.category}`,
+        sessionId
+      });
+    }
+
+    const profile = await CallerProfile.findOne({ callerId: session.callerId });
+
+    // 3. Language Selection & Code-Switching Detection
     const detectedLang = detectLanguage(transcript);
-    
-    // Check if the Latin script transcript contains any Hinglish/transliterated words
     let language = 'en';
     if (detectedLang !== 'en') {
       language = detectedLang;
@@ -226,11 +470,9 @@ router.post('/conversation/transcript', async (req, res) => {
       logger.info(`[Conversation] Language updated to '${language}' for session ${sessionId}`);
     }
 
-    // 3. Get conversation context
     const contextString = await sessionManager.getContextString(sessionId);
 
-    // 4. Check for explicit escalation keywords BEFORE LLM (fast path)
-    // Pass intent='none' and confidence=1.0 so only keyword matching can trigger here
+    // 4. Keyword Escalation Check
     const keywordCheck = escalationManager.shouldEscalate(transcript, 'none', 1.0, session);
     if (keywordCheck.escalate) {
       await escalationManager.triggerEscalation(sessionId, session.channelId, keywordCheck.reason);
@@ -241,18 +483,18 @@ router.post('/conversation/transcript', async (req, res) => {
       });
     }
 
-    // 5. Detect intent via LLM
+    // 5. Intent Detection
     const intentResult = await intentDetector.detectIntent(
       transcript,
       contextString,
       language
     );
-    const { intent, confidence, subIntent, summary } = intentResult;
+    const { intent, confidence, subIntent, summary, location, citizenName } = intentResult;
 
-    // Record intent for analytics (fire-and-forget)
+    const turnSentiment = await classifySentiment(transcript, language);
+
     analyticsAggregator.recordIntent(analyticsAggregator.todayKey(), intent).catch(() => {});
 
-    // 6. Update consecutive low-confidence counter
     if (confidence < LOW_CONFIDENCE_THRESHOLD) {
       session.consecutiveLowConfidence = (session.consecutiveLowConfidence || 0) + 1;
     } else {
@@ -260,7 +502,7 @@ router.post('/conversation/transcript', async (req, res) => {
     }
     await session.save();
 
-    // 7. Check confidence-based escalation
+    // 6. Confidence Escalation Check
     const confidenceCheck = escalationManager.shouldEscalate(
       transcript,
       intent,
@@ -281,22 +523,235 @@ router.post('/conversation/transcript', async (req, res) => {
       });
     }
 
-    // 8. Add user turn to session
-    await sessionManager.addTurn(sessionId, 'user', transcript, intent, confidence, language);
+    await session.addTurn('user', transcript, intent, confidence, language);
 
-    // Refresh context after adding user turn
+    if (session.turns.length > 0) {
+      session.turns[session.turns.length - 1].sentiment = turnSentiment;
+      await session.save();
+    }
+
+    websocket.broadcastTranscript(sessionId, {
+      role: 'user',
+      text: transcript,
+      timestamp: new Date(),
+      intent,
+      confidence,
+      language,
+      sentiment: turnSentiment
+    });
+
+    // RAG Knowledge Base lookup from Qdrant - ONLY for information requests!
+    let kbContext = '';
+    if (intent === 'information_request') {
+      try {
+        // 1. Query Translation pre-processing for Hindi/Marathi callers
+        let englishQuery = transcript;
+        if (language === 'hi' || language === 'mr') {
+          try {
+            const translationPrompt = `Translate the following text to plain English. Output ONLY the English translation and nothing else. No explanation, no quotes.\n\nText: ${transcript}`;
+            const transResponse = await axios.post(
+              `${OLLAMA_URL}/api/generate`,
+              {
+                model: MODEL,
+                prompt: translationPrompt,
+                stream: false,
+                keep_alive: -1,
+                options: { 
+                  temperature: 0.0, 
+                  num_predict: 30,
+                  num_thread: 6 
+                }
+              },
+              { timeout: 12000 }
+            );
+            const translatedText = transResponse.data?.response?.trim();
+            if (translatedText) {
+              englishQuery = translatedText;
+              logger.info(`[RAG] Translated query: "${transcript}" -> "${englishQuery}"`);
+            }
+          } catch (transErr) {
+            logger.warn(`[RAG] Query translation failed (non-fatal): ${transErr.message}`);
+          }
+        }
+
+        // 2. Determine which collections to search
+        const collectionsToSearch = ['faq_knowledge', 'government_schemes', 'municipal_services', 'citizen_documents'];
+
+        // 3. Perform parallel searches across selected Qdrant collections
+        const searchPromises = collectionsToSearch.map(col => searchKnowledge(col, englishQuery, 1));
+        const searchResults = await Promise.all(searchPromises);
+        
+        // Flatten results and sort by similarity score desc
+        const allDocs = searchResults.flat().sort((a, b) => b.score - a.score);
+
+        // 4. Apply similarity thresholds and filter Top-2
+        const SIMILARITY_THRESHOLD = 0.70;
+        const matchingDocs = allDocs.filter(d => d.score >= SIMILARITY_THRESHOLD).slice(0, 2);
+
+        if (matchingDocs.length > 0) {
+          kbContext = "\n[GROUNDED CONTEXT]:\n" + matchingDocs.map(d => {
+            const payload = d.payload;
+            let info = `- ${payload.content || payload.text || payload.description}`;
+            if (payload.scheme_name) {
+              info += ` (Scheme: ${payload.scheme_name}, Department: ${payload.department}, Required Documents: ${payload.required_documents.join(', ')})`;
+            }
+            if (payload.service_name) {
+              info += ` (Service: ${payload.service_name}, Department: ${payload.department}, Fee: ${payload.fee}, Processing Time: ${payload.processing_time})`;
+            }
+            if (payload.document_name) {
+              info += ` (Document: ${payload.document_name}, Authority: ${payload.issuing_authority}, Requirements: ${payload.documents_required.join(', ')}, Fee: ${payload.fees})`;
+            }
+            return info;
+          }).join('\n');
+          
+          logger.info(`[RAG] Injected ${matchingDocs.length} grounded documents from ${collectionsToSearch.length} collections.`);
+        } else {
+          // Check for low-confidence match (between 0.60 and 0.70)
+          const lowConfidenceDocs = allDocs.filter(d => d.score >= 0.60 && d.score < 0.70);
+          if (lowConfidenceDocs.length > 0) {
+            logger.warn(`[RAG] Low confidence match detected (score: ${lowConfidenceDocs[0].score}). Requesting clarification.`);
+            kbContext = `\n[LOW CONFIDENCE KNOWLEDGE MATCHED]: The caller might be asking about "${lowConfidenceDocs[0].payload.scheme_name || lowConfidenceDocs[0].payload.service_name || lowConfidenceDocs[0].payload.document_name || 'verified services'}", but the match is uncertain. Ask a clarifying question to confirm what scheme or service they are referring to.`;
+          }
+        }
+      } catch (ragErr) {
+        logger.warn(`[Conversation] RAG retrieval skipped: ${ragErr.message}`);
+      }
+    }
+
+    // Dialogue State Machine Progression
+    const workflowOverride = handleWorkflow(session, {
+      intent,
+      summary: summary || transcript,
+      subIntent,
+      location: location || null,
+      citizenName: citizenName || null,
+      description: transcript
+    });
+
+    // Synchronous ticket registration if transitioning to ticket_confirmation state
+    if (session.profileMetadata.workflowState === 'ticket_confirmation' && session.complaintStatus !== 'logged') {
+      logger.info(`[Conversation] Synchronous grievance extraction triggered for ticket confirmation.`);
+      const fullTranscriptForExtraction = session.turns
+        .map((t) => `${t.role === 'user' ? 'Caller' : 'AI Agent'}: ${t.text}`)
+        .concat([`Caller: ${transcript}`])
+        .join('\n');
+        
+      try {
+        const grievance = await grievanceExtractor.extractGrievance(sessionId, fullTranscriptForExtraction);
+        if (grievance) {
+          const finalPriority = calculatePriority(transcript, grievance.category, turnSentiment);
+          
+          const DEPARTMENT_ROUTING = {
+            road: { name: 'Public Works Department (PWD)', slaHours: 72 },
+            water: { name: 'Jal Board / Water Supply Dept', slaHours: 24 },
+            electricity: { name: 'Electricity Distribution Board', slaHours: 12 },
+            sanitation: { name: 'Municipal Solid Waste Dept', slaHours: 48 },
+            healthcare: { name: 'Public Health Department', slaHours: 24 },
+            education: { name: 'Municipal Education Board', slaHours: 168 },
+            corruption: { name: 'Vigilance Bureau', slaHours: 120 },
+            noise: { name: 'Local Police Division', slaHours: 4 },
+            other: { name: 'General Grievance Cell', slaHours: 96 }
+          };
+
+          const routeInfo = DEPARTMENT_ROUTING[grievance.category] || DEPARTMENT_ROUTING.other;
+          grievance.department = routeInfo.name;
+          grievance.priority = finalPriority;
+          grievance.status = 'open';
+
+          let slaHours = routeInfo.slaHours;
+          if (finalPriority === 'urgent') slaHours = Math.max(2, Math.floor(slaHours * 0.25));
+          else if (finalPriority === 'high') slaHours = Math.max(4, Math.floor(slaHours * 0.5));
+          
+          grievance.slaDeadline = new Date(Date.now() + slaHours * 60 * 60 * 1000);
+          
+          // Duplicate complaint checking (48h window matching category/location)
+          const WINDOW_48H = new Date(Date.now() - 48 * 60 * 60 * 1000);
+          const duplicate = await Grievance.findOne({
+            category: grievance.category,
+            location: { $regex: new RegExp(grievance.location, 'i') },
+            createdAt: { $gte: WINDOW_48H },
+            ticketId: { $ne: grievance.ticketId }
+          });
+
+          if (duplicate) {
+            grievance.isDuplicate = true;
+            grievance.parentTicketId = duplicate.ticketId;
+            grievance.department = duplicate.department || 'General Grievance Cell';
+            logger.info(`[Grievance] Duplicate matched with parent ticket: ${duplicate.ticketId}`);
+          }
+          
+          // Repeat Caller check
+          const pastGrievancesCount = await Grievance.countDocuments({
+            callerId: grievance.callerId,
+            createdAt: { $lt: grievance.createdAt }
+          });
+          if (pastGrievancesCount > 0) {
+            grievance.isRepeatCaller = true;
+          }
+
+          grievance.auditLog.push({
+            fromStatus: 'none',
+            toStatus: 'open',
+            changedBy: 'AI Agent',
+            reason: 'Grievance ticket registered synchronously during call flow'
+          });
+
+          await grievance.save();
+          session.complaintStatus = 'logged';
+          session.grievanceId = grievance._id;
+          await session.save();
+
+          if (profile) {
+            profile.grievanceHistory.push(grievance._id);
+            await profile.save();
+          }
+        }
+      } catch (err) {
+        logger.error(`[Conversation] Synchronous ticket registration failed: ${err.message}`);
+      }
+    }
+
     const updatedContext = await sessionManager.getContextString(sessionId);
 
-    // 9. Generate LLM response
+    // 7. System Prompt Injection
     const systemPrompt = systemPrompts[language] || systemPrompts.en;
+    let enhancedSystemPrompt = systemPrompt;
+    if (profile && profile.citizenName) {
+      enhancedSystemPrompt += `\nCitizen Profile: Name is ${profile.citizenName}, preferred language is ${profile.preferredLanguage}.`;
+    }
+    if (kbContext) {
+      enhancedSystemPrompt += kbContext;
+    }
+    if (workflowOverride) {
+      enhancedSystemPrompt += `\n${workflowOverride}`;
+    }
+
+    // Inject ticket details for recitation in confirmation state
+    if (session.complaintStatus === 'logged' && session.grievanceId) {
+      const gObj = await Grievance.findById(session.grievanceId);
+      if (gObj) {
+        enhancedSystemPrompt += `\n[TICKET CREATED]: Ticket ID is ${gObj.ticketId}. You must read this ticket ID to the caller.`;
+      }
+    }
+
+    // Inject status check details
+    if (session.profileMetadata.workflowState === 'status_check') {
+      const latestTicket = await Grievance.findOne({ callerId: session.callerId }).sort({ createdAt: -1 });
+      if (latestTicket) {
+        enhancedSystemPrompt += `\n[TICKET STATUS]: Found ticket ${latestTicket.ticketId} with category ${latestTicket.category}. The current status is "${latestTicket.status}". The assigned department is ${latestTicket.department}. The deadline is ${latestTicket.slaDeadline ? latestTicket.slaDeadline.toLocaleDateString() : 'N/A'}.`;
+      } else {
+        enhancedSystemPrompt += `\n[TICKET STATUS]: No previous tickets found for this caller.`;
+      }
+    }
+
     let responseText;
 
-    // Fast-path: instant canned responses for greetings/farewells (no LLM needed)
+    // Fast-path: instant canned responses for greetings/farewells
     const FAST_RESPONSES = {
       greeting: {
         en: 'Hello! How can I help you today? Please tell me about your concern.',
-        hi: 'नमस्ते! मैं आपकी कैसे मदद कर सकता हूँ? कृपया अपनी समस्या बताएं।',
-        mr: 'नमस्कार! मी आपली कशी मदत करू शकतो? कृपया तुमची समस्या सांगा.',
+        hi: 'नमस्ते! मैं आपकी कैसे मदद कर सकती हूँ? कृपया अपनी समस्या बताएं।',
+        mr: 'नमस्कार! मी आपली कशी मदत करू शकते? कृपया तुमची समस्या सांगा.',
       },
       farewell: {
         en: 'Thank you for calling. Have a great day!',
@@ -305,89 +760,112 @@ router.post('/conversation/transcript', async (req, res) => {
       },
     };
 
+    let useFastPath = false;
     if (FAST_RESPONSES[intent]) {
       const userTurns = session.turns.filter(t => t.role === 'user');
-      if (intent === 'farewell' && userTurns.length <= 1) {
-        logger.warn(`[Conversation] Ignored fast-path farewell on first user turn (likely Whisper hallucination). Falling back to LLM response.`);
-        try {
-          let translatedContext = '';
-          if (!languageSwitched) {
-            // Re-format updatedContext for the current language to avoid mixing scripts in LLM history
-            const contextLines = updatedContext.split('\n');
-            translatedContext = contextLines.map(line => {
-              if (line.trim() === '') return line;
-              if (language === 'hi') {
-                if (line.includes(GREETINGS.en)) {
-                  return line.replace(GREETINGS.en, GREETINGS.hi);
-                }
-              } else if (language === 'mr') {
-                if (line.includes(GREETINGS.en)) {
-                  return line.replace(GREETINGS.en, GREETINGS.mr);
-                }
-              }
-              return line;
-            }).join('\n');
-          } else {
-            logger.info(`[Conversation] Language switch detected from previous turns. Clearing history context for this turn to prevent LLM script confusion.`);
-          }
-
-          responseText = await generateLLMResponse(systemPrompt, translatedContext, transcript, language);
-        } catch (llmErr) {
-          logger.error(`[Conversation] LLM generation fallback failed: ${llmErr.message}`);
-          const fallbacks = {
-            en: 'I understand your concern. Could you please provide more details so I can help you better?',
-            hi: 'मैं आपकी समस्या समझ रहा हूँ। क्या आप कृपया थोड़ा और विवरण दे सकते हैं ताकि मैं बेहतर मदद कर सकूँ?',
-            mr: 'मला तुमची समस्या समजत आहे. तुम्ही कृपया अधिक तपशील देऊ शकता का जेणेकरून मी अधिक चांगल्या प्रकारे मदत करू शकेन?',
-          };
-          responseText = fallbacks[language] || fallbacks.en;
-        }
-      } else {
-        responseText = FAST_RESPONSES[intent][language] || FAST_RESPONSES[intent].en;
-        logger.info(`[Conversation] Fast-path response for intent '${intent}' (lang: ${language})`);
+      if (intent === 'greeting' && userTurns.length === 0) {
+        useFastPath = true;
+      } else if (intent === 'farewell' && userTurns.length > 1) {
+        useFastPath = true;
       }
+    }
+
+    if (session.profileMetadata.workflowState === 'ticket_confirmation' && session.complaintStatus === 'logged') {
+      const gObj = await Grievance.findById(session.grievanceId);
+      if (gObj) {
+        const ticketId = gObj.ticketId;
+        const deptNames = {
+          hi: gObj.department === 'Public Works Department (PWD)' ? 'लोक निर्माण विभाग' : gObj.department,
+          mr: gObj.department === 'Public Works Department (PWD)' ? 'सार्वजनिक बांधकाम विभाग' : gObj.department,
+          en: gObj.department
+        };
+        const dept = deptNames[language] || gObj.department;
+        
+        const confirmationTemplates = {
+          en: `Your complaint has been successfully registered. Your ticket ID is ${ticketId}. It has been assigned to the ${dept} department and will be resolved soon.`,
+          hi: `आपकी शिकायत सफलतापूर्वक दर्ज कर ली गई है। आपका टिकट नंबर ${ticketId} है। इसे ${dept} विभाग को सौंप दिया गया है।`,
+          mr: `तुमची तक्रार यशस्वीरित्या नोंदवली गेली आहे. तुमचा तिकीट क्रमांक ${ticketId} आहे. हे ${dept} विभागाकडे सोपवण्यात आले आहे.`
+        };
+        responseText = confirmationTemplates[language] || confirmationTemplates.en;
+        logger.info(`[Conversation] Canned ticket confirmation generated: ${responseText}`);
+      }
+    } else if (session.profileMetadata.workflowState === 'status_check') {
+      const latestTicket = await Grievance.findOne({ callerId: session.callerId }).sort({ createdAt: -1 });
+      if (latestTicket) {
+        const ticketId = latestTicket.ticketId;
+        const status = latestTicket.status;
+        const dept = latestTicket.department;
+        
+        const statusTemplates = {
+          en: `Found your latest ticket ${ticketId}. The current status is "${status}". It is assigned to the ${dept} department.`,
+          hi: `आपका नवीनतम टिकट ${ticketId} मिला है। इसकी वर्तमान स्थिति "${status}" है। यह ${dept} विभाग को सौंपा गया है।`,
+          mr: `तुमचा नवीनतम तिकीट ${ticketId} सापडला आहे. सध्याची स्थिती "${status}" आहे. हे ${dept} विभागाकडे सोपवण्यात आले आहे.`
+        };
+        responseText = statusTemplates[language] || statusTemplates.en;
+        logger.info(`[Conversation] Canned status check generated: ${responseText}`);
+      } else {
+        const noTicketTemplates = {
+          en: "I could not find any previous tickets registered for this number.",
+          hi: "मुझे इस नंबर पर दर्ज कोई पिछला टिकट नहीं मिला है।",
+          mr: "मला या क्रमांकावर नोंदवलेला कोणताही मागील तिकीट सापडला नाही."
+        };
+        responseText = noTicketTemplates[language] || noTicketTemplates.en;
+      }
+    } else if (useFastPath) {
+      responseText = FAST_RESPONSES[intent][language] || FAST_RESPONSES[intent].en;
     } else {
       try {
-        let translatedContext = '';
-        if (!languageSwitched) {
-          // Re-format updatedContext for the current language to avoid mixing scripts in LLM history
-          const contextLines = updatedContext.split('\n');
-          translatedContext = contextLines.map(line => {
-            if (line.trim() === '') return line;
-            if (language === 'hi') {
-              if (line.includes(GREETINGS.en)) {
-                return line.replace(GREETINGS.en, GREETINGS.hi);
-              }
-            } else if (language === 'mr') {
-              if (line.includes(GREETINGS.en)) {
-                return line.replace(GREETINGS.en, GREETINGS.mr);
-              }
-            }
-            return line;
-          }).join('\n');
-        } else {
-          logger.info(`[Conversation] Language switch detected from previous turns. Clearing history context for this turn to prevent LLM script confusion.`);
-        }
+        const contextLines = updatedContext.split('\n');
+        const translatedContext = contextLines.map(line => {
+          if (line.trim() === '') return line;
+          if (language === 'hi') {
+            return line.replace(GREETINGS.en, GREETINGS.hi)
+                       .replace(FAST_RESPONSES.greeting.en, FAST_RESPONSES.greeting.hi)
+                       .replace(FAST_RESPONSES.farewell.en, FAST_RESPONSES.farewell.hi);
+          } else if (language === 'mr') {
+            return line.replace(GREETINGS.en, GREETINGS.mr)
+                       .replace(FAST_RESPONSES.greeting.en, FAST_RESPONSES.greeting.mr)
+                       .replace(FAST_RESPONSES.farewell.en, FAST_RESPONSES.farewell.mr);
+          }
+          return line;
+        }).join('\n');
 
-        responseText = await generateLLMResponse(systemPrompt, translatedContext, transcript, language);
+        const startLlm = Date.now();
+        responseText = await generateLLMResponse(enhancedSystemPrompt, translatedContext, transcript, language, workflowOverride);
+        const llmTime = Date.now() - startLlm;
+        metrics.llmLatencySum += llmTime / 1000;
+        metrics.llmLatencyCount++;
+
+        // Apply hallucination filter (non-blocking — only logs warning)
+        if (kbContext) {
+          const hallucinationWarning = verifyFactualAccuracy(responseText, enhancedSystemPrompt, translatedContext);
+          if (hallucinationWarning) {
+            logger.warn(`[Conversation] Hallucination warning (response kept): ${hallucinationWarning}`);
+          }
+        }
       } catch (llmErr) {
         logger.error(`[Conversation] LLM generation failed: ${llmErr.message}`);
-        // Fallback responses for each language — give a useful message, not a transfer
         const fallbacks = {
           en: 'I understand your concern. Could you please provide more details so I can help you better?',
-          hi: 'मैं आपकी समस्या समझ रहा हूँ। क्या आप कृपया थोड़ा और विवरण दे सकते हैं ताकि मैं बेहतर मदद कर सकूँ?',
+          hi: 'मैं आपकी समस्या समझ रही हूँ। क्या आप कृपया थोड़ा और विवरण दे सकती हैं ताकि मैं बेहतर मदद कर सकूँ?',
           mr: 'मला तुमची समस्या समजत आहे. तुम्ही कृपया अधिक तपशील देऊ शकता का जेणेकरून मी अधिक चांगल्या प्रकारे मदत करू शकेन?',
         };
         responseText = fallbacks[language] || fallbacks.en;
       }
     }
 
-    if (!responseText) {
-      responseText = GREETINGS[language] || GREETINGS.en;
+    // Guaranteed fallback — if everything above failed, still give a response
+    if (!responseText || responseText.trim() === '') {
+      const safeDefaults = {
+        en: 'Thank you for calling the Government Helpline. How may I assist you today?',
+        hi: 'सरकारी हेल्पलाइन में कॉल करने के लिए धन्यवाद। आज मैं आपकी कैसे सहायता कर सकती हूँ?',
+        mr: 'सरकारी हेल्पलाइनवर कॉल केल्याबद्दल धन्यवाद. आज मी आपली कशी मदत करू शकते?',
+      };
+      responseText = safeDefaults[language] || safeDefaults.en;
+      logger.warn('[Conversation] Used guaranteed fallback response — all generation paths failed.');
     }
 
-    // 10. Add assistant turn
-    const updatedSession = await sessionManager.addTurn(
-      sessionId,
+    await session.addTurn(
       'assistant',
       responseText,
       null,
@@ -395,51 +873,76 @@ router.post('/conversation/transcript', async (req, res) => {
       language
     );
 
-    // 11. Synthesize response via TTS
-    // segregate voice models dynamically based on script so each speaks to its allotted work
+    websocket.broadcastTranscript(sessionId, {
+      role: 'assistant',
+      text: responseText,
+      timestamp: new Date(),
+      intent: intent || 'unclear',
+      confidence: confidence || 1.0,
+      language,
+      sentiment: turnSentiment
+    });
+
     let ttsLanguage = language;
-    if (!/[\u0900-\u097F]/.test(responseText)) {
+    if (language === 'en') {
       ttsLanguage = 'en';
     } else {
       ttsLanguage = language === 'mr' ? 'mr' : 'hi';
     }
 
+    // Space out ticket ID digits for TTS verbal recitation
+    let ttsText = responseText;
+    const ticketMatch = responseText.match(/GRV-\d{4}-\d{4}/i);
+    if (ticketMatch) {
+      const ticketId = ticketMatch[0];
+      const spacedTicket = ticketId.toUpperCase().split('').join(' ').replace(/-/g, ' ');
+      ttsText = responseText.replace(ticketId, spacedTicket);
+      logger.info(`[Conversation] Spaced ticket ID for recitation: ${spacedTicket}`);
+    }
+
+    const startTts = Date.now();
     const wavPath = await synthesizeSpeech(
-      responseText,
+      ttsText,
       ttsLanguage,
       sessionId,
-      updatedSession.turns.length
+      session.turns.length
     );
+    const ttsTime = Date.now() - startTts;
+    metrics.ttsLatencySum += ttsTime / 1000;
+    metrics.ttsLatencyCount++;
 
-    // Play the response WAV on the caller's channel by notifying the backend
+    if (session.qualityMetrics) {
+      session.qualityMetrics.latencyBreakdown.avgSttMs = Math.round((metrics.asrLatencySum / Math.max(metrics.asrLatencyCount, 1)) * 1000);
+      session.qualityMetrics.latencyBreakdown.avgLlmMs = Math.round((metrics.llmLatencySum / Math.max(metrics.llmLatencyCount, 1)) * 1000);
+      session.qualityMetrics.latencyBreakdown.avgTtsMs = Math.round((metrics.ttsLatencySum / Math.max(metrics.ttsLatencyCount, 1)) * 1000);
+      session.sentiment = turnSentiment;
+      await session.save();
+    }
+
     if (wavPath) {
       try {
         const backendUrl = process.env.BACKEND_URL || 'http://backend:3000';
         await axios.post(
           `${backendUrl}/api/call/play`,
-          {
-            channelId: session.channelId,
-            wavPath
-          },
+          { channelId: session.channelId, wavPath },
           { timeout: 5000 }
         );
-        logger.info(`[Conversation] Play request sent to backend for channel ${session.channelId} | WAV: ${wavPath}`);
+        logger.info(`[Conversation] Play request sent for channel ${session.channelId} | WAV: ${wavPath}`);
       } catch (playErr) {
-        logger.error(`[Conversation] Failed to send play request to backend: ${playErr.message}`);
+        logger.error(`[Conversation] Failed to send play request: ${playErr.message}`);
       }
     }
 
-    // 12. Async grievance extraction if complaint with high confidence
+    // Async grievance extraction fallback (if not logged synchronously)
     if (
       (intent === 'complaint' || subIntent) &&
       confidence > 0.7 &&
       session.complaintStatus === 'none'
     ) {
-      const fullTranscript = updatedSession.turns
+      const fullTranscript = session.turns
         .map((t) => `${t.role === 'user' ? 'Caller' : 'AI Agent'}: ${t.text}`)
         .join('\n');
 
-      // Update complaintStatus to 'captured' immediately to avoid duplicate attempts
       await sessionManager.getSession(sessionId).then(async (s) => {
         if (s && s.complaintStatus === 'none') {
           s.complaintStatus = 'captured';
@@ -447,21 +950,80 @@ router.post('/conversation/transcript', async (req, res) => {
         }
       });
 
-      // Fire-and-forget grievance extraction
       grievanceExtractor.extractGrievance(sessionId, fullTranscript)
-        .then((grievance) => {
+        .then(async (grievance) => {
           if (grievance) {
-            analyticsAggregator.recordCategory(
-              analyticsAggregator.todayKey(),
-              grievance.category
-            ).catch(() => {});
+            try {
+              if (profile) {
+                profile.grievanceHistory.push(grievance._id);
+                await profile.save();
+              }
+
+              const finalPriority = calculatePriority(transcript, grievance.category, turnSentiment);
+              grievance.priority = finalPriority;
+              grievance.status = 'open';
+
+              const DEPARTMENT_ROUTING = {
+                road: { name: 'Public Works Department (PWD)', slaHours: 72 },
+                water: { name: 'Jal Board / Water Supply Dept', slaHours: 24 },
+                electricity: { name: 'Electricity Distribution Board', slaHours: 12 },
+                sanitation: { name: 'Municipal Solid Waste Dept', slaHours: 48 },
+                healthcare: { name: 'Public Health Department', slaHours: 24 },
+                education: { name: 'Municipal Education Board', slaHours: 168 },
+                corruption: { name: 'Vigilance Bureau', slaHours: 120 },
+                noise: { name: 'Local Police Division', slaHours: 4 },
+                other: { name: 'General Grievance Cell', slaHours: 96 }
+              };
+
+              const routeInfo = DEPARTMENT_ROUTING[grievance.category] || DEPARTMENT_ROUTING.other;
+              grievance.department = routeInfo.name;
+              
+              let slaHours = routeInfo.slaHours;
+              if (finalPriority === 'urgent') slaHours = Math.max(2, Math.floor(slaHours * 0.25));
+              else if (finalPriority === 'high') slaHours = Math.max(4, Math.floor(slaHours * 0.5));
+              
+              grievance.slaDeadline = new Date(Date.now() + slaHours * 60 * 60 * 1000);
+              
+              const WINDOW_48H = new Date(Date.now() - 48 * 60 * 60 * 1000);
+              const duplicate = await Grievance.findOne({
+                category: grievance.category,
+                location: { $regex: new RegExp(grievance.location, 'i') },
+                createdAt: { $gte: WINDOW_48H },
+                ticketId: { $ne: grievance.ticketId }
+              });
+
+              if (duplicate) {
+                grievance.isDuplicate = true;
+                grievance.parentTicketId = duplicate.ticketId;
+                grievance.department = duplicate.department || 'General Grievance Cell';
+              }
+              
+              const pastGrievancesCount = await Grievance.countDocuments({
+                callerId: grievance.callerId,
+                createdAt: { $lt: grievance.createdAt }
+              });
+              if (pastGrievancesCount > 0) {
+                grievance.isRepeatCaller = true;
+              }
+
+              grievance.auditLog.push({
+                fromStatus: 'none',
+                toStatus: 'open',
+                changedBy: 'AI Agent',
+                reason: 'Grievance ticket registered during call'
+              });
+              await grievance.save();
+              logger.info(`[Grievance] Async ticket registered: ${grievance.ticketId}`);
+            } catch (saveErr) {
+              logger.error(`[Conversation] Grievance save failed: ${saveErr.message}`);
+            }
           }
         })
         .catch((err) => logger.error(`[Conversation] Grievance extraction error: ${err.message}`));
     }
 
     logger.info(
-      `[Conversation] Transcript processed | session: ${sessionId} | intent: ${intent} | confidence: ${confidence?.toFixed(2)} | lang: ${language}`
+      `[Conversation] Transcript processed | session: ${sessionId} | intent: ${intent} | lang: ${language}`
     );
 
     return res.json({
@@ -482,7 +1044,6 @@ router.post('/conversation/transcript', async (req, res) => {
 
 // ────────────────────────────────────────────────────────────────────────────────
 // POST /session/end
-// Closes the session, triggers async summarisation and final grievance extraction.
 // ────────────────────────────────────────────────────────────────────────────────
 router.post('/session/end', async (req, res) => {
   const { sessionId } = req.body;
@@ -492,35 +1053,111 @@ router.post('/session/end', async (req, res) => {
   }
 
   try {
+    if (metrics.callsActive > 0) {
+      metrics.callsActive--;
+    }
+
     const session = await sessionManager.getSession(sessionId);
     if (!session) {
       return res.status(404).json({ error: `Session not found: ${sessionId}` });
     }
 
-    // Close session in MongoDB (calculate duration)
     const closedSession = await sessionManager.closeSession(sessionId, {
       status: session.status === 'escalated' ? 'escalated' : 'completed',
     });
 
-    // Record analytics (fire-and-forget)
     analyticsAggregator.recordCallEnd(closedSession).catch(() => {});
 
-    // Async: summarize call
     callSummarizer.summarizeCall(sessionId).catch((err) =>
       logger.error(`[Conversation] Summarization error for ${sessionId}: ${err.message}`)
     );
 
-    // Async: attempt grievance extraction if not already done
     if (closedSession.complaintStatus === 'none') {
       const fullTranscript = closedSession.turns
         .map((t) => `${t.role === 'user' ? 'Caller' : 'AI Agent'}: ${t.text}`)
         .join('\n');
-      grievanceExtractor.extractGrievance(sessionId, fullTranscript).catch((err) =>
-        logger.error(`[Conversation] Final grievance extraction error: ${err.message}`)
-      );
+      
+      const profile = await CallerProfile.findOne({ callerId: closedSession.callerId });
+
+      grievanceExtractor.extractGrievance(sessionId, fullTranscript)
+        .then(async (grievance) => {
+          if (grievance) {
+            try {
+              if (profile) {
+                profile.grievanceHistory.push(grievance._id);
+                await profile.save();
+              }
+              const finalPriority = calculatePriority(fullTranscript, grievance.category, 'Neutral');
+              grievance.priority = finalPriority;
+              grievance.status = 'open';
+              
+              const DEPARTMENT_ROUTING = {
+                road: { name: 'Public Works Department (PWD)', slaHours: 72 },
+                water: { name: 'Jal Board / Water Supply Dept', slaHours: 24 },
+                electricity: { name: 'Electricity Distribution Board', slaHours: 12 },
+                sanitation: { name: 'Municipal Solid Waste Dept', slaHours: 48 },
+                healthcare: { name: 'Public Health Department', slaHours: 24 },
+                education: { name: 'Municipal Education Board', slaHours: 168 },
+                corruption: { name: 'Vigilance Bureau', slaHours: 120 },
+                noise: { name: 'Local Police Division', slaHours: 4 },
+                other: { name: 'General Grievance Cell', slaHours: 96 }
+              };
+
+              const routeInfo = DEPARTMENT_ROUTING[grievance.category] || DEPARTMENT_ROUTING.other;
+              grievance.department = routeInfo.name;
+
+              let slaHours = routeInfo.slaHours;
+              if (finalPriority === 'urgent') slaHours = Math.max(2, Math.floor(slaHours * 0.25));
+              else if (finalPriority === 'high') slaHours = Math.max(4, Math.floor(slaHours * 0.5));
+              
+              grievance.slaDeadline = new Date(Date.now() + slaHours * 60 * 60 * 1000);
+
+              const WINDOW_48H = new Date(Date.now() - 48 * 60 * 60 * 1000);
+              const duplicate = await Grievance.findOne({
+                category: grievance.category,
+                location: { $regex: new RegExp(grievance.location, 'i') },
+                createdAt: { $gte: WINDOW_48H },
+                ticketId: { $ne: grievance.ticketId }
+              });
+
+              if (duplicate) {
+                grievance.isDuplicate = true;
+                grievance.parentTicketId = duplicate.ticketId;
+                grievance.department = duplicate.department || 'General Grievance Cell';
+              }
+
+              const pastGrievancesCount = await Grievance.countDocuments({
+                callerId: grievance.callerId,
+                createdAt: { $lt: grievance.createdAt }
+              });
+              if (pastGrievancesCount > 0) {
+                grievance.isRepeatCaller = true;
+              }
+
+              grievance.auditLog.push({
+                fromStatus: 'none',
+                toStatus: 'open',
+                changedBy: 'AI Agent',
+                reason: 'Grievance ticket registered at call end'
+              });
+              await grievance.save();
+            } catch (err) {
+              logger.error(`[Conversation] End session grievance save error: ${err.message}`);
+            }
+          }
+        })
+        .catch((err) =>
+          logger.error(`[Conversation] Final grievance extraction error: ${err.message}`)
+        );
     }
 
     logger.info(`[Conversation] Session ended: ${sessionId} | duration: ${closedSession.duration}s`);
+
+    websocket.broadcastCallUpdate('call_ended', {
+      sessionId,
+      duration: closedSession.duration,
+      status: closedSession.status
+    });
 
     return res.json({
       success: true,
@@ -535,8 +1172,109 @@ router.post('/session/end', async (req, res) => {
 });
 
 // ────────────────────────────────────────────────────────────────────────────────
+// Prometheus Metrics Scraper Endpoint
+// ────────────────────────────────────────────────────────────────────────────────
+router.get('/metrics', (req, res) => {
+  res.set('Content-Type', 'text/plain; version=0.0.4; charset=utf-8');
+  const asrAvg = metrics.asrLatencyCount > 0 ? (metrics.asrLatencySum / metrics.asrLatencyCount).toFixed(3) : 0;
+  const llmAvg = metrics.llmLatencyCount > 0 ? (metrics.llmLatencySum / metrics.llmLatencyCount).toFixed(3) : 0;
+  const ttsAvg = metrics.ttsLatencyCount > 0 ? (metrics.ttsLatencySum / metrics.ttsLatencyCount).toFixed(3) : 0;
+
+  res.send(`
+# HELP call_center_calls_total Total calls processed
+# TYPE call_center_calls_total counter
+call_center_calls_total ${metrics.callsTotal}
+
+# HELP call_center_calls_active Active concurrent calls
+# TYPE call_center_calls_active gauge
+call_center_calls_active ${metrics.callsActive}
+
+# HELP call_center_asr_latency_avg_seconds Average Automatic Speech Recognition latency
+# TYPE call_center_asr_latency_avg_seconds gauge
+call_center_asr_latency_avg_seconds ${asrAvg}
+
+# HELP call_center_llm_latency_avg_seconds Average LLM generation latency
+# TYPE call_center_llm_latency_avg_seconds gauge
+call_center_llm_latency_avg_seconds ${llmAvg}
+
+# HELP call_center_tts_latency_avg_seconds Average Text-To-Speech synthesis latency
+# TYPE call_center_tts_latency_avg_seconds gauge
+call_center_tts_latency_avg_seconds ${ttsAvg}
+`.trim() + '\n');
+});
+
+// ────────────────────────────────────────────────────────────────────────────────
+// Phase 4: Grievance / Ticket Workflow Board APIs
+// ────────────────────────────────────────────────────────────────────────────────
+router.get('/api/tickets', async (req, res) => {
+  try {
+    const list = await Grievance.find({}).sort({ createdAt: -1 });
+    return res.json(list);
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/api/tickets/:id/transition', async (req, res) => {
+  const { id } = req.params;
+  const { toStatus, changedBy, reason } = req.body;
+  const VALID_STATUSES = ['open', 'assigned', 'in_progress', 'resolved', 'closed'];
+
+  if (!VALID_STATUSES.includes(toStatus)) {
+    return res.status(400).json({ error: 'Invalid target status' });
+  }
+
+  try {
+    const grievance = await Grievance.findById(id);
+    if (!grievance) {
+      return res.status(404).json({ error: 'Ticket not found' });
+    }
+
+    const fromStatus = grievance.status;
+    grievance.status = toStatus;
+    
+    if (toStatus === 'resolved') {
+      grievance.resolvedAt = new Date();
+    }
+    
+    grievance.auditLog.push({
+      fromStatus,
+      toStatus,
+      changedBy: changedBy || 'Supervisor',
+      reason: reason || 'Status transition request'
+    });
+    
+    await grievance.save();
+    logger.info(`[Grievance] Ticket ${grievance.ticketId} transitioned from '${fromStatus}' to '${toStatus}'`);
+    return res.json(grievance);
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// ────────────────────────────────────────────────────────────────────────────────
+// Phase 13: Human Agent Assist Handoff API
+// ────────────────────────────────────────────────────────────────────────────────
+router.get('/api/handoff/:channelId', async (req, res) => {
+  const { channelId } = req.params;
+  try {
+    const session = await Session.findOne({ channelId }).sort({ startTime: -1 });
+    if (!session) {
+      const sessionBySess = await sessionManager.getSession(channelId);
+      if (sessionBySess && sessionBySess.profileMetadata?.handoffBrief) {
+        return res.json(sessionBySess.profileMetadata.handoffBrief);
+      }
+      return res.status(404).json({ error: 'Session not found for channel' });
+    }
+    const brief = session.profileMetadata?.handoffBrief || {};
+    return res.json(brief);
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// ────────────────────────────────────────────────────────────────────────────────
 // GET /session/:sessionId
-// Returns the full session document.
 // ────────────────────────────────────────────────────────────────────────────────
 router.get('/session/:sessionId', async (req, res) => {
   const { sessionId } = req.params;

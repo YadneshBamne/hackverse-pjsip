@@ -27,6 +27,11 @@ const logger = require('./utils/logger');
 const conversationRoutes = require('./routes/conversation');
 const grievanceRoutes = require('./routes/grievance');
 const analyticsRoutes = require('./routes/analytics');
+const outboundScheduler = require('./services/outboundScheduler');
+const authRoutes = require('./routes/auth').router;
+const ticketRoutes = require('./routes/ticket');
+const gisRoutes = require('./routes/gis');
+const monitorRoutes = require('./routes/monitor');
 
 // ── Configuration ─────────────────────────────────────────────────────────────
 const PORT = process.env.PORT || 4000;
@@ -92,6 +97,10 @@ app.get('/health', (req, res) => {
 app.use('/', conversationRoutes);
 app.use('/grievance', grievanceRoutes);
 app.use('/analytics', analyticsRoutes);
+app.use('/api/v1/auth', authRoutes);
+app.use('/api/v1/tickets', ticketRoutes);
+app.use('/api/v1/gis', gisRoutes);
+app.use('/api/v1/monitor', monitorRoutes);
 
 // ── 404 fallback ──────────────────────────────────────────────────────────────
 app.use((req, res) => {
@@ -152,11 +161,15 @@ async function start() {
   logger.info('[Server] Starting Conversation Engine...');
 
   await connectMongo();
+  outboundScheduler.startScheduler();
 
+  const websocket = require('./services/websocket');
   const server = app.listen(PORT, () => {
     logger.info(`[Server] ✅ Conversation Engine listening on port ${PORT}`);
     logger.info(`[Server] Health check: http://localhost:${PORT}/health`);
   });
+
+  websocket.init(server);
 
   // ── Warm up Ollama model (background, non-blocking) ─────────────────────────
   // Pre-loads the LLM into memory so the first real caller doesn't face an 8-9s cold start.
@@ -179,6 +192,7 @@ async function start() {
   // ── Graceful shutdown ───────────────────────────────────────────────────────
   const shutdown = async (signal) => {
     logger.info(`[Server] ${signal} received — shutting down gracefully...`);
+    outboundScheduler.stopScheduler();
     server.close(async () => {
       try {
         await mongoose.connection.close();

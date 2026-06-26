@@ -290,6 +290,7 @@ def _post_transcript(
     session_id: str,
     transcript: str,
     language: str,
+    asr_latency_ms: int = 0
 ) -> None:
     """POST the transcript to the conversation engine (fire-and-forget)."""
     payload = {
@@ -297,6 +298,7 @@ def _post_transcript(
         "transcript": transcript,
         "language": language,
         "isFinal": True,
+        "asrLatencyMs": asr_latency_ms
     }
     try:
         resp = httpx.post(
@@ -322,23 +324,44 @@ def _process_utterance_async(speech_bytes: bytes, session_id: str) -> None:
     This prevents the main UDP listener thread from blocking on Whisper inference.
     """
     try:
+        start_asr = time.time()
         audio_f32 = _pcm_bytes_to_float32_16k(speech_bytes)
         transcript, language = _transcribe(audio_f32)
+        asr_latency_ms = int((time.time() - start_asr) * 1000)
         
         # Skip empty / punctuation-only transcripts (noise bursts)
         if transcript and not _PUNCTUATION_ONLY.match(transcript):
             log.info(
-                "[%s] Transcript [%s]: %r",
+                "[%s] Transcript [%s]: %r (ASR: %dms)",
                 session_id,
                 language,
                 transcript[:120],
+                asr_latency_ms,
             )
-            _post_transcript(session_id, transcript, language)
+            _post_transcript(session_id, transcript, language, asr_latency_ms)
             registry.increment_utterances(session_id)
         else:
             log.debug("[%s] Discarding empty/noise transcript.", session_id)
     except Exception as exc:
         log.error("[%s] Async transcription error: %s", session_id, exc)
+
+
+def _trigger_interruption(channel_id: str, session_id: str) -> None:
+    """Fire-and-forget HTTP call to backend to cancel active playback (barge-in)."""
+    if not channel_id:
+        return
+        
+    def _call():
+        try:
+            backend_url = os.environ.get("BACKEND_URL", "http://backend:3000")
+            log.info("[%s] Inbound speech detected. Sending cancellation to backend for channel %s", session_id, channel_id)
+            resp = httpx.post(f"{backend_url}/api/call/cancel", json={"channelId": channel_id}, timeout=2.0)
+            log.debug("[%s] Interruption post response: %d", session_id, resp.status_code)
+        except Exception as exc:
+            log.error("[%s] Failed to send interruption request: %s", session_id, exc)
+
+    # Spawn thread to avoid blocking the main UDP audio loop
+    threading.Thread(target=_call, name=f"interrupt-{session_id}", daemon=True).start()
 
 
 def _udp_listener(session: AudioSession) -> None:
@@ -378,6 +401,8 @@ def _udp_listener(session: AudioSession) -> None:
     vad_leftover = bytearray()     # partial VAD frame accumulator
     speech_detected = False        # have we seen speech in this utterance?
     silent_frame_count = 0         # consecutive silent VAD frames
+    speech_frame_count = 0         # consecutive speech VAD frames
+    interruption_sent = False      # did we send a cancel request for this turn?
 
     try:
         while not session.stop_event.is_set():
@@ -436,7 +461,12 @@ def _udp_listener(session: AudioSession) -> None:
                 if is_speech:
                     speech_detected = True
                     silent_frame_count = 0
+                    speech_frame_count += 1
+                    if speech_frame_count >= 3 and not interruption_sent:
+                        interruption_sent = True
+                        _trigger_interruption(session.channel_id, session_id)
                 elif speech_detected:
+                    speech_frame_count = 0
                     silent_frame_count += 1
 
             # --- End-of-utterance check ---
@@ -461,6 +491,8 @@ def _udp_listener(session: AudioSession) -> None:
                 vad_leftover.clear()
                 speech_detected = False
                 silent_frame_count = 0
+                speech_frame_count = 0
+                interruption_sent = False
 
     finally:
         sock.close()

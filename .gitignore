@@ -3,8 +3,10 @@ node_modules/
 backend/node_modules/
 
 # Environment (NEVER commit secrets)
+
 .env.local
 .env.production
+
 
 # Recordings (large binary files)
 data/recordings/*.wav
@@ -36,3 +38,5 @@ desktop.ini
 # Build artifacts
 dist/
 build/
+
+.env

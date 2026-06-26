@@ -16,13 +16,18 @@ const Session = require('../models/Session');
 const { buildGrievancePrompt } = require('../prompts/grievance');
 const logger = require('../utils/logger');
 
+const deptEngine = require('./deptEngine');
+const duplicateDetector = require('./duplicateDetector');
+const clusteringEngine = require('./clusteringEngine');
+
 const OLLAMA_URL = 'http://llm:11434';
-const MODEL = process.env.OLLAMA_MODEL || 'qwen2.5:3b';
+const MODEL = process.env.OLLAMA_MODEL || 'qwen2.5:0.5b';
 const EXTRACTION_TIMEOUT_MS = 15000; // Grievance extraction can be slower
 
 const VALID_CATEGORIES = [
-  'road', 'water', 'electricity', 'sanitation',
-  'healthcare', 'education', 'corruption', 'noise', 'other',
+  'road', 'water', 'electricity', 'sanitation', 'healthcare', 'education',
+  'noise', 'drainage', 'streetlight', 'garbage', 'encroachment',
+  'public_transport', 'corruption', 'other'
 ];
 
 /**
@@ -80,6 +85,7 @@ async function extractGrievance(sessionId, fullTranscript) {
         prompt,
         stream: false,
         format: 'json',
+        keep_alive: -1,
         options: {
           temperature: 0.1,
           num_predict: 300,
@@ -119,18 +125,34 @@ async function extractGrievance(sessionId, fullTranscript) {
     // Get session info for linkage
     const session = await Session.findOne({ sessionId });
 
+    // 1. Run duplicate check
+    const duplicateCheck = await duplicateDetector.detectDuplicate(
+      category,
+      extracted.location || 'unknown',
+      extracted.description
+    );
+
+    // 2. Recommend department & SLA profile
+    const recommended = await deptEngine.recommendDepartment(
+      category,
+      extracted.description
+    );
+
     // Generate unique ticket ID
     const ticketId = await Grievance.generateTicketId();
+
+    const isDup = duplicateCheck.status === 'LIKELY_DUPLICATE' || duplicateCheck.status === 'POSSIBLE_DUPLICATE';
 
     const grievance = new Grievance({
       sessionId,
       callerId: session?.callerId || 'unknown',
       ticketId,
       category,
-      department: extracted.department || null,
-      priority: ['low', 'medium', 'high', 'urgent'].includes(extracted.priority)
-        ? extracted.priority
-        : 'medium',
+      department: recommended.department,
+      priority: recommended.priority,
+      slaDeadline: new Date(Date.now() + recommended.slaHours * 60 * 60 * 1000),
+      isDuplicate: isDup,
+      parentTicketId: duplicateCheck.matchedTicket,
       location: extracted.location || null,
       citizenName: extracted.citizenName || null,
       contactNumber: extracted.contactNumber || null,
@@ -141,6 +163,16 @@ async function extractGrievance(sessionId, fullTranscript) {
       createdAt: new Date(),
     });
 
+    if (duplicateCheck.status === 'LIKELY_DUPLICATE') {
+      grievance.status = 'closed';
+      grievance.auditLog.push({
+        fromStatus: 'open',
+        toStatus: 'closed',
+        changedBy: 'System (Duplicate Detector)',
+        reason: `Linked to parent ticket ${duplicateCheck.matchedTicket} as likely duplicate.`
+      });
+    }
+
     await grievance.save();
 
     // Link grievance to session
@@ -150,8 +182,13 @@ async function extractGrievance(sessionId, fullTranscript) {
       await session.save();
     }
 
+    // 3. Process spatial-temporal clustering in the background
+    clusteringEngine.processClustering(grievance).catch(err => {
+      logger.error(`[GrievanceExtractor] Clustering post-save check failed: ${err.message}`);
+    });
+
     logger.info(
-      `[GrievanceExtractor] Grievance logged: ${ticketId} | category: ${category} | session: ${sessionId}`
+      `[GrievanceExtractor] Grievance logged: ${ticketId} | category: ${category} | duplicateStatus: ${duplicateCheck.status} | session: ${sessionId}`
     );
     return grievance;
   } catch (err) {

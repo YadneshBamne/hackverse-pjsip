@@ -22,7 +22,7 @@ const logger  = require('../services/logger');
 const Call    = require('../models/Call');
 
 // Layer 2 AI helpers from ARI service
-const { playResponseOnChannel, transferChannelToQueue } = require('../services/ari');
+const { playResponseOnChannel, cancelResponseOnChannel, transferChannelToQueue } = require('../services/ari');
 
 // Helper wrapper to catch asynchronous errors in Express routes
 const asyncHandler = (fn) => (req, res, next) =>
@@ -263,6 +263,33 @@ router.post('/transfer', asyncHandler(async (req, res) => {
     return res.status(500).json({
       success: false,
       error: `Transfer failed: ${transferErr.message}`
+    });
+  }
+}));
+
+// ============================================================
+// POST /api/call/cancel — Halt active playback on a channel
+// ============================================================
+router.post('/cancel', asyncHandler(async (req, res) => {
+  const { channelId } = req.body;
+
+  if (!channelId) {
+    return res.status(400).json({
+      success: false,
+      error: 'The "channelId" parameter is required'
+    });
+  }
+
+  logger.info('⏹️  /cancel: Playback cancellation request received', { channelId });
+
+  try {
+    await cancelResponseOnChannel(channelId);
+    return res.status(200).json({ success: true });
+  } catch (err) {
+    logger.error('❌ /cancel: Playback cancellation failed', { channelId, error: err.message });
+    return res.status(500).json({
+      success: false,
+      error: `Cancellation failed: ${err.message}`
     });
   }
 }));

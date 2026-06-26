@@ -22,7 +22,7 @@ const logger = require('../utils/logger');
 
 const BACKEND_URL = 'http://backend:3000';
 const LOW_CONFIDENCE_THRESHOLD = 0.25;
-const LOW_CONFIDENCE_CONSECUTIVE_LIMIT = 4;
+const LOW_CONFIDENCE_CONSECUTIVE_LIMIT = 6;  // raised from 4 — small LLMs frequently score below threshold
 const TRANSFER_EXTENSION = '800';
 
 /**
@@ -43,7 +43,15 @@ const ESCALATION_KEYWORDS = [
   'live agent',
   'connect me to officer',
   'transfer to officer',
+  'speak to an officer',
+  'talk to an officer',
+  'speak to supervisor',
+  'talk to supervisor',
+  'human supervisor',
+  'human officer',
   'human help please',
+  'operator',
+  'supervisor',
   // Hindi (Devanagari + transliteration) — explicit transfer requests only
   'manav adhikari se baat',
   'transfer karo',
@@ -55,10 +63,14 @@ const ESCALATION_KEYWORDS = [
   'मानव एजेंट',
   'ट्रांसफर करो',
   'ऑपरेटर से बात',
+  'अधिकारी से बात',
+  'पर्यवेक्षक से बात',
   // Marathi
   'माणसाशी बोलायचे',
   'अधिकाऱ्याशी जोडा',
   'ट्रान्सफर करा',
+  'पर्यवेक्षक',
+  'अधिकारी',
 ];
 
 /**
@@ -120,7 +132,23 @@ async function triggerEscalation(sessionId, channelId, reason) {
     `[EscalationManager] Triggering escalation for session ${sessionId} | reason: ${reason}`
   );
 
+  const Notification = require('../models/Notification');
+  const websocket = require('./websocket');
+
   try {
+    // Create database notification
+    const alert = new Notification({
+      title: 'Human Escalation Triggered',
+      message: `Call session ${sessionId.slice(0, 8)} escalated to human: ${reason}`,
+      priority: 'high',
+      category: 'HUMAN_ESCALATION',
+      readStatus: false
+    });
+    await alert.save().catch((err) => logger.error(`[EscalationManager] Notification save error: ${err.message}`));
+    
+    // Dispatch via socket
+    websocket.sendNotification(alert);
+
     // Update session status in MongoDB
     await Session.findOneAndUpdate(
       { sessionId },
