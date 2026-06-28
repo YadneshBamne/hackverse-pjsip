@@ -1,0 +1,26 @@
+# tts/.dockerignore
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+
+.venv/
+venv/
+
+test_*.py
+*.test.py
+
+.vscode/
+.idea/
+
+.git/
+.gitignore
+
+*.log
+logs/
+
+README*.md
+docs/
+
+.DS_Store
+Thumbs.db

@@ -14,7 +14,7 @@ const router = express.Router();
  */
 router.get('/heatmaps', verifyToken, async (req, res) => {
   try {
-    const heatmaps = await Grievance.aggregate([
+    const rawHeatmaps = await Grievance.aggregate([
       {
         $match: {
           status: { $in: ['open', 'assigned', 'in_progress'] },
@@ -29,22 +29,28 @@ router.get('/heatmaps', verifyToken, async (req, res) => {
             $push: "$category"
           }
         }
-      },
-      {
-        $project: {
-          locality: "$_id",
-          count: 1,
-          // Simulated geolocation mapping for standard municipalities
-          coordinates: {
-            $cond: {
-              if: { $eq: ["$_id", "Sector 5 Market"] },
-              then: [28.6139, 77.2090], // Delhi central standard
-              else: [28.6200, 77.2200]
-            }
-          }
-        }
       }
     ]);
+
+    const heatmaps = rawHeatmaps.map(h => {
+      const locality = h._id || 'Unknown';
+      // Generate stable coordinates near Thane (19.2183, 72.9781) based on locality name hash
+      let hash = 0;
+      for (let i = 0; i < locality.length; i++) {
+        hash = locality.charCodeAt(i) + ((hash << 5) - hash);
+      }
+      const latOffset = ((Math.abs(hash) % 100) / 2000) * (hash % 2 === 0 ? 1 : -1);
+      const lngOffset = (((Math.abs(hash) >> 8) % 100) / 2000) * (hash % 3 === 0 ? 1 : -1);
+      
+      const lat = 19.2183 + latOffset;
+      const lng = 72.9781 + lngOffset;
+      
+      return {
+        locality,
+        count: h.count,
+        coordinates: [lat, lng]
+      };
+    });
 
     res.json({ success: true, heatmaps });
   } catch (err) {
@@ -61,21 +67,20 @@ router.get('/clusters', verifyToken, async (req, res) => {
   try {
     const activeClusters = await IncidentCluster.find({ status: 'active' });
     const formattedClusters = activeClusters.map(c => {
-      // Map locality strings to standard coordinate rings (simulated ward bounds)
-      let bounds = [
-        [28.6100, 77.2000],
-        [28.6180, 77.2000],
-        [28.6180, 77.2180],
-        [28.6100, 77.2180]
-      ];
-      if (c.locality.toLowerCase().includes('sector')) {
-        bounds = [
-          [28.6120, 77.2050],
-          [28.6160, 77.2050],
-          [28.6160, 77.2150],
-          [28.6120, 77.2150]
-        ];
+      // Map locality strings to standard coordinate rings near Thane based on stable hash
+      let hash = 0;
+      for (let i = 0; i < c.locality.length; i++) {
+        hash = c.locality.charCodeAt(i) + ((hash << 5) - hash);
       }
+      const centerLat = 19.2183 + ((Math.abs(hash) % 80) / 2000) * (hash % 2 === 0 ? 1 : -1);
+      const centerLng = 72.9781 + (((Math.abs(hash) >> 8) % 80) / 2000) * (hash % 3 === 0 ? 1 : -1);
+      
+      const bounds = [
+        [centerLat - 0.003, centerLng - 0.004],
+        [centerLat + 0.003, centerLng - 0.004],
+        [centerLat + 0.003, centerLng + 0.004],
+        [centerLat - 0.003, centerLng + 0.004]
+      ];
       return {
         clusterId: c.clusterId,
         category: c.category,

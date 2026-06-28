@@ -1,0 +1,44 @@
+# conversation-engine/.dockerignore
+# Prevents 300+ MB of node_modules and dev artifacts from the build context
+
+# Dependencies — installed inside container via npm install
+node_modules/
+
+# Test files
+test/
+tests/
+*.test.js
+*.spec.js
+__tests__/
+
+# Development tools
+.nyc_output/
+coverage/
+.eslintrc*
+.prettierrc*
+jest.config.*
+nodemon.json
+
+# Git
+.git/
+.gitignore
+
+# IDE
+.vscode/
+.idea/
+
+# Logs
+*.log
+logs/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Documentation
+README*.md
+docs/
+
+# Docker files themselves
+Dockerfile
+.dockerignore

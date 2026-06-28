@@ -39,7 +39,7 @@ export default function LoginPage() {
 
       <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl p-8 shadow-2xl relative z-10">
         <div className="flex flex-col items-center mb-8">
-          <div className="bg-blue-600/20 text-blue-400 p-3 rounded-2xl mb-4 border border-blue-500/20">
+          <div className="bg-slate-800/40 text-slate-400 p-3 rounded-2xl mb-4 border border-slate-800/50">
             <svg className="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" />
             </svg>
@@ -66,14 +66,14 @@ export default function LoginPage() {
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               placeholder="Enter administrator username"
-              className="w-full bg-slate-950 border border-slate-800 focus:border-blue-500 focus:ring-1 focus:ring-blue-500 text-slate-200 placeholder:text-slate-600 rounded-xl px-4 py-3 text-sm outline-none transition-all"
+              className="w-full bg-slate-950 border border-slate-800 focus:border-slate-700 focus:ring-1 focus:ring-slate-700 text-slate-200 placeholder:text-slate-600 rounded-xl px-4 py-3 text-sm outline-none transition-all"
             />
           </div>
 
           <div className="space-y-2">
             <div className="flex justify-between items-center">
               <label className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Password</label>
-              <a href="#" className="text-xs text-blue-500 hover:text-blue-400 transition-colors">Forgot Password?</a>
+              <a href="#" className="text-xs text-slate-500 hover:text-slate-400 transition-colors">Forgot Password?</a>
             </div>
             <input
               type="password"
@@ -81,14 +81,14 @@ export default function LoginPage() {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="••••••••"
-              className="w-full bg-slate-950 border border-slate-800 focus:border-blue-500 focus:ring-1 focus:ring-blue-500 text-slate-200 placeholder:text-slate-600 rounded-xl px-4 py-3 text-sm outline-none transition-all"
+              className="w-full bg-slate-950 border border-slate-800 focus:border-slate-700 focus:ring-1 focus:ring-slate-700 text-slate-200 placeholder:text-slate-600 rounded-xl px-4 py-3 text-sm outline-none transition-all"
             />
           </div>
 
           <button
             type="submit"
             disabled={loading}
-            className="w-full bg-blue-600 hover:bg-blue-500 disabled:bg-blue-800 disabled:opacity-50 text-white rounded-xl py-3.5 text-sm font-semibold shadow-lg shadow-blue-500/20 active:scale-[0.99] transition-all flex items-center justify-center gap-2 mt-2"
+            className="w-full bg-slate-700 hover:bg-slate-600 disabled:bg-slate-800 disabled:opacity-50 text-white rounded-xl py-3.5 text-sm font-semibold shadow-lg shadow-slate-900/20 active:scale-[0.99] transition-all flex items-center justify-center gap-2 mt-2"
           >
             {loading ? (
               <>

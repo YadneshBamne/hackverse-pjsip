@@ -45,6 +45,46 @@ VOICE_MODEL_MAP: Dict[str, str] = {
     "mr": "mr_IN-shreya-medium",   # falls back to Hindi if absent
 }
 
+STATIC_PHRASES = {
+    "greeting_en": ("Hello! Welcome to the Government Helpline. How can I assist you today?", "en"),
+    "greeting_hi": ("नमस्ते! सरकारी हेल्पलाइन में आपका स्वागत है। मैं आपकी कैसे मदद कर सकती हूँ?", "hi"),
+    "greeting_mr": ("नमस्कार! शासकीय हेल्पलाइनमध्ये आपले स्वागत आहे. मी आपली कशी मदत करू शकते?", "mr"),
+    "farewell_en": ("Thank you for calling. Have a great day!", "en"),
+    "farewell_hi": ("कॉल करने के लिए धन्यवाद। आपका दिन शुभ हो!", "hi"),
+    "farewell_mr": ("कॉल केल्याबद्दल धन्यवाद. तुमचा दिवस चांगला जाऊ दे!", "mr"),
+    "ask_complaint_en": ("Hello! How can I help you today? Please tell me about your concern.", "en"),
+    "ask_complaint_hi": ("नमस्ते! मैं आपकी कैसे मदद कर सकती हूँ? कृपया अपनी समस्या बताएं।", "hi"),
+    "ask_complaint_mr": ("नमस्कार! मी आपली कशी मदत करू शकते? कृपया तुमची समस्या सांगा.", "mr"),
+    "fallback_en": ("I understand your concern. Could you please provide more details so I can help you better?", "en"),
+    "fallback_hi": ("मैं आपकी समस्या समझ रही हूँ। क्या आप कृपया थोड़ा और विवरण दे सकती हैं ताकि मैं बेहतर मदद कर सकूँ?", "hi"),
+    "fallback_mr": ("मला तुमची समस्या समजत आहे. तुम्ही कृपया अधिक तपशील देऊ शकता का जेणेकरून मी अधिक चांगल्या प्रकारे मदत करू शकेन?", "mr"),
+}
+
+
+def _pre_synthesize_static_phrases() -> None:
+    """Pre-synthesize and cache all static greeting, farewell, and fallback messages."""
+    cache_dir = RESPONSES_DIR / "cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    
+    for key, (text, lang) in STATIC_PHRASES.items():
+        wav_path = cache_dir / f"{key}.wav"
+        if wav_path.exists():
+            logger.info("Static phrase '%s' already cached.", key)
+            continue
+            
+        voice = _loaded_voices.get(lang)
+        if not voice:
+            logger.warning("Voice for '%s' not loaded, skipping static caching.", lang)
+            continue
+            
+        try:
+            logger.info("Pre-synthesizing static phrase '%s' …", key)
+            _synthesize_blocking(voice, text, wav_path)
+            logger.info("Successfully cached static phrase '%s'.", key)
+        except Exception as exc:
+            logger.error("Failed to pre-synthesize static phrase '%s': %s", key, exc)
+
+
 
 # ── Pydantic Schemas ──────────────────────────────────────────────────────────
 
@@ -199,6 +239,9 @@ async def startup_event() -> None:
     logger.info("Responses directory: %s", RESPONSES_DIR)
 
     _load_voices()
+    
+    # Pre-synthesize static phrases to minimize call setup latency
+    _pre_synthesize_static_phrases()
 
     # Launch background cleanup task
     asyncio.create_task(_cleanup_old_wavs())
@@ -229,6 +272,34 @@ async def synthesize(req: SynthesizeRequest) -> SynthesizeResponse:
         req.turnId,
         len(req.text),
     )
+
+    # Normalize text to check against cached static phrases
+    norm_req = req.text.strip().lower().replace("?", "").replace(".", "").replace("!", "").replace("।", "").replace(",", "")
+    matched_key = None
+    for key, (val_text, val_lang) in STATIC_PHRASES.items():
+        if val_lang == req.language:
+            norm_val = val_text.strip().lower().replace("?", "").replace(".", "").replace("!", "").replace("।", "").replace(",", "")
+            if norm_req == norm_val:
+                matched_key = key
+                break
+
+    if matched_key:
+        cache_path = RESPONSES_DIR / "cache" / f"{matched_key}.wav"
+        if cache_path.exists():
+            logger.info("Serving pre-synthesized cache for static phrase '%s' (0ms synthesis latency)", matched_key)
+            try:
+                import shutil
+                shutil.copy(str(cache_path), str(wav_path))
+                duration_ms = _wav_duration_ms(wav_path)
+                if req.language == "mr" and "hi fallback" in _voice_labels.get("mr", ""):
+                    effective_lang = "hi"
+                return SynthesizeResponse(
+                    wavPath=str(wav_path),
+                    durationMs=duration_ms,
+                    language=effective_lang,
+                )
+            except Exception as copy_exc:
+                logger.error("Failed to copy cached file, falling back to synthesis: %s", copy_exc)
 
     try:
         # Run the blocking Piper synthesis in a thread-pool executor so we

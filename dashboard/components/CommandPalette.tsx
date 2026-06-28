@@ -73,7 +73,7 @@ export default function CommandPalette() {
                   }}
                   className="w-full text-left p-3 hover:bg-slate-800 rounded-xl flex items-center gap-3 transition-colors group"
                 >
-                  <div className="p-2 rounded-lg bg-slate-950/60 border border-slate-850 group-hover:bg-slate-900 text-slate-400 group-hover:text-blue-400 transition-colors">
+                  <div className="p-2 rounded-lg bg-slate-950/60 border border-slate-850 group-hover:bg-slate-900 text-slate-400 group-hover:text-slate-350 transition-colors">
                     <Icon className="w-4 h-4" />
                   </div>
                   <div>

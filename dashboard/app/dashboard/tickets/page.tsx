@@ -169,7 +169,7 @@ export default function TicketsCommandCenter() {
     switch (p) {
       case 'urgent': return 'bg-red-500/20 text-red-400 border border-red-500/20';
       case 'high': return 'bg-orange-500/20 text-orange-400 border border-orange-500/20';
-      case 'medium': return 'bg-blue-500/20 text-blue-400 border border-blue-500/20';
+      case 'medium': return 'bg-slate-800/30 text-slate-350 border border-slate-800/50';
       default: return 'bg-slate-500/20 text-slate-400 border border-slate-500/20';
     }
   };
@@ -195,7 +195,7 @@ export default function TicketsCommandCenter() {
             value={searchTerm}
             onChange={(e) => { setSearchTerm(e.target.value); setCurrentPage(1); }}
             placeholder="Search by Ticket ID, Phone, Citizen Name or Description..."
-            className="w-full bg-slate-950 border border-slate-800 focus:border-blue-500 text-slate-200 placeholder:text-slate-600 rounded-xl pl-11 pr-4 py-3 text-xs outline-none transition-all"
+            className="w-full bg-slate-950 border border-slate-800 focus:border-slate-600 text-slate-200 placeholder:text-slate-600 rounded-xl pl-11 pr-4 py-3 text-xs outline-none transition-all"
           />
         </div>
 
@@ -257,7 +257,7 @@ export default function TicketsCommandCenter() {
         <div className="flex-1 bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl overflow-hidden">
           {isLoading ? (
             <div className="p-16 text-center text-slate-500 text-xs">
-              <svg className="animate-spin h-6 w-6 text-blue-500 mx-auto mb-3" fill="none" viewBox="0 0 24 24">
+              <svg className="animate-spin h-6 w-6 text-slate-400 mx-auto mb-3" fill="none" viewBox="0 0 24 24">
                 <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
                 <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
               </svg>
@@ -284,7 +284,7 @@ export default function TicketsCommandCenter() {
                       key={t._id}
                       onClick={() => setSelectedTicket(t)}
                       className={`hover:bg-slate-800/20 transition-all cursor-pointer text-xs ${
-                        selectedTicket?._id === t._id ? 'bg-blue-600/5' : ''
+                        selectedTicket?._id === t._id ? 'bg-slate-900/40' : ''
                       }`}
                     >
                       <td className="py-4 px-6 font-mono font-bold text-slate-300">
@@ -398,7 +398,7 @@ export default function TicketsCommandCenter() {
                     {selectedTicket.isRepeatCaller ? (
                       <span className="bg-orange-500/15 text-orange-400 text-[8px] font-black px-2 py-0.5 rounded border border-orange-500/25">REPEAT CALLER</span>
                     ) : (
-                      <span className="bg-blue-500/15 text-blue-400 text-[8px] font-black px-2 py-0.5 rounded border border-blue-500/25">FIRST CALL</span>
+                      <span className="bg-slate-800/25 text-slate-350 text-[8px] font-black px-2 py-0.5 rounded border border-slate-800/30">FIRST CALL</span>
                     )}
                   </div>
                   <div className="flex justify-between">
@@ -421,21 +421,21 @@ export default function TicketsCommandCenter() {
                   
                   {/* Wave scan preview */}
                   <div className="flex items-center gap-0.5 h-8 justify-center bg-slate-950 rounded-lg px-2">
-                    <span className="w-1 bg-blue-500 h-2 rounded-full"></span>
-                    <span className="w-1 bg-blue-500 h-3 rounded-full"></span>
-                    <span className="w-1 bg-blue-500 h-5 rounded-full"></span>
-                    <span className="w-1 bg-blue-400 h-6 rounded-full animate-wave-3"></span>
-                    <span className="w-1 bg-blue-500 h-8 rounded-full animate-wave-1"></span>
-                    <span className="w-1 bg-blue-600 h-4 rounded-full"></span>
-                    <span className="w-1 bg-blue-500 h-2 rounded-full"></span>
-                    <span className="w-1 bg-blue-500 h-5 rounded-full"></span>
-                    <span className="w-1 bg-blue-400 h-7 rounded-full animate-wave-2"></span>
-                    <span className="w-1 bg-blue-500 h-3 rounded-full"></span>
-                    <span className="w-1 bg-blue-600 h-1 rounded-full"></span>
-                    <span className="w-1 bg-blue-500 h-4 rounded-full"></span>
-                    <span className="w-1 bg-blue-400 h-6 rounded-full animate-wave-4"></span>
-                    <span className="w-1 bg-blue-500 h-2 rounded-full"></span>
-                    <span className="w-1 bg-blue-500 h-4 rounded-full"></span>
+                    <span className="w-1 bg-slate-500 h-2 rounded-full"></span>
+                    <span className="w-1 bg-slate-500 h-3 rounded-full"></span>
+                    <span className="w-1 bg-slate-500 h-5 rounded-full"></span>
+                    <span className="w-1 bg-slate-500 h-6 rounded-full animate-wave-3"></span>
+                    <span className="w-1 bg-slate-500 h-8 rounded-full animate-wave-1"></span>
+                    <span className="w-1 bg-slate-700 h-4 rounded-full"></span>
+                    <span className="w-1 bg-slate-500 h-2 rounded-full"></span>
+                    <span className="w-1 bg-slate-500 h-5 rounded-full"></span>
+                    <span className="w-1 bg-slate-500 h-7 rounded-full animate-wave-2"></span>
+                    <span className="w-1 bg-slate-500 h-3 rounded-full"></span>
+                    <span className="w-1 bg-slate-700 h-1 rounded-full"></span>
+                    <span className="w-1 bg-slate-500 h-4 rounded-full"></span>
+                    <span className="w-1 bg-slate-500 h-6 rounded-full animate-wave-4"></span>
+                    <span className="w-1 bg-slate-500 h-2 rounded-full"></span>
+                    <span className="w-1 bg-slate-500 h-4 rounded-full"></span>
                   </div>
 
                   <div className="flex justify-center gap-3 mt-1 text-slate-400">
@@ -505,11 +505,11 @@ export default function TicketsCommandCenter() {
                       value={assignedTo}
                       onChange={(e) => setAssignedTo(e.target.value)}
                       placeholder="Officer username/ID"
-                      className="flex-1 bg-slate-950 border border-slate-850 text-slate-200 placeholder:text-slate-700 rounded-xl px-3 py-2 text-xs outline-none focus:border-blue-500"
+                      className="flex-1 bg-slate-950 border border-slate-850 text-slate-200 placeholder:text-slate-700 rounded-xl px-3 py-2 text-xs outline-none focus:border-slate-600"
                     />
                     <button
                       onClick={handleAssign}
-                      className="bg-slate-950 border border-slate-800 hover:bg-slate-800 text-blue-400 px-3.5 rounded-xl transition-all active:scale-95"
+                      className="bg-slate-950 border border-slate-800 hover:bg-slate-800 text-slate-350 px-3.5 rounded-xl transition-all active:scale-95"
                     >
                       <UserCheck className="w-4 h-4" />
                     </button>
@@ -543,7 +543,7 @@ export default function TicketsCommandCenter() {
                         />
                         <button
                           onClick={handleUpdateStatus}
-                          className="bg-blue-600 hover:bg-blue-500 text-white px-4 rounded-xl text-xs font-bold transition-all active:scale-95"
+                          className="bg-slate-700 hover:bg-slate-600 text-white px-4 rounded-xl text-xs font-bold transition-all active:scale-95"
                         >
                           Apply
                         </button>
@@ -561,7 +561,7 @@ export default function TicketsCommandCenter() {
                       value={childTicketToMerge}
                       onChange={(e) => setChildTicketToMerge(e.target.value)}
                       placeholder="Enter target child ticket ID"
-                      className="flex-1 bg-slate-950 border border-slate-850 text-slate-200 placeholder:text-slate-700 rounded-xl px-3 py-2 text-xs outline-none focus:border-blue-500"
+                      className="flex-1 bg-slate-950 border border-slate-850 text-slate-200 placeholder:text-slate-700 rounded-xl px-3 py-2 text-xs outline-none focus:border-slate-600"
                     />
                     <button
                       onClick={handleMerge}
@@ -582,7 +582,7 @@ export default function TicketsCommandCenter() {
                     onChange={(e) => setNoteContent(e.target.value)}
                     placeholder="Enter supervisor notes / updates..."
                     rows={3}
-                    className="w-full bg-slate-950 border border-slate-850 text-slate-200 placeholder:text-slate-750 rounded-xl p-3 text-xs outline-none focus:border-blue-500 resize-none"
+                    className="w-full bg-slate-950 border border-slate-850 text-slate-200 placeholder:text-slate-750 rounded-xl p-3 text-xs outline-none focus:border-slate-600 resize-none"
                   />
                   <button
                     onClick={handleAddNote}
@@ -617,7 +617,7 @@ export default function TicketsCommandCenter() {
                           <div className="flex items-center gap-1 text-[9px] text-slate-500 font-bold uppercase font-mono">
                             <span>{log.fromStatus || 'none'}</span>
                             <span>→</span>
-                            <span className="text-blue-500">{log.toStatus}</span>
+                            <span className="text-slate-400">{log.toStatus}</span>
                           </div>
                         )}
                       </div>

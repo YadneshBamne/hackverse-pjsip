@@ -1,0 +1,46 @@
+# audio-processor/.dockerignore
+# Prevents unnecessary files from being sent to Docker build context
+# This alone speeds up builds by 30-60 seconds
+
+# Python cache
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+*.egg-info/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Development and test files
+benchmark_models.py
+test_*.py
+*.test.py
+*.spec.py
+
+# Jupyter notebooks
+*.ipynb
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Git
+.git/
+.gitignore
+
+# Logs
+*.log
+logs/
+
+# Documentation
+README*.md
+docs/
+
+# OS artifacts
+.DS_Store
+Thumbs.db

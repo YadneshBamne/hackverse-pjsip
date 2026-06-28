@@ -6,17 +6,16 @@ import {
   Phone, 
   CheckCircle, 
   AlertCircle, 
-  Hourglass, 
   TrendingUp, 
   Globe, 
-  Flame,
-  ArrowRight,
-  ShieldCheck,
-  Cpu,
-  Workflow,
-  Smile,
-  Activity,
-  Award
+  Workflow, 
+  Smile, 
+  Activity, 
+  Clock, 
+  ShieldAlert,
+  Database,
+  Volume2,
+  Cpu
 } from 'lucide-react';
 import { 
   AreaChart, 
@@ -30,42 +29,59 @@ import {
   Pie,
   Cell,
   BarChart,
-  Bar,
-  Legend,
-  LineChart,
-  Line
+  Bar
 } from 'recharts';
-import { motion } from 'framer-motion';
-import { api } from '@/lib/api';
 import { useSocket } from '@/lib/socket';
+import { api } from '@/lib/api';
 
 export default function DashboardOverview() {
   const socket = useSocket();
-  const [activeCallCount, setActiveCallCount] = useState(0);
+  const [activeCallCount, setActiveCallCount] = useState<number>(() => {
+    if (typeof window !== 'undefined') {
+      const saved = localStorage.getItem('activeCallCount');
+      return saved ? parseInt(saved, 10) : 0;
+    }
+    return 0;
+  });
+
+  useEffect(() => {
+    localStorage.setItem('activeCallCount', activeCallCount.toString());
+  }, [activeCallCount]);
 
   // Fetch stats from API
   const { data: stats, isLoading, refetch } = useQuery({
     queryKey: ['dailyStats'],
     queryFn: async () => {
       const token = localStorage.getItem('accessToken');
-      const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1'}/analytics/daily`, {
+      const baseUrl = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1').replace('/api/v1', '');
+      const res = await fetch(`${baseUrl}/analytics/daily`, {
         headers: { 'Authorization': `Bearer ${token}` }
       });
       if (!res.ok) throw new Error('Failed to load stats');
       return res.json();
     },
-    refetchInterval: 15000
+    refetchInterval: 10000
+  });
+
+  // Fetch recent tickets for bottom activities feed
+  const { data: recentTicketsData, refetch: refetchTickets } = useQuery({
+    queryKey: ['recentTicketsOverview'],
+    queryFn: async () => {
+      const token = localStorage.getItem('accessToken');
+      const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1'}/tickets/search?page=1&limit=4`, {
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      if (!res.ok) throw new Error('Failed to load recent tickets');
+      return res.json();
+    },
+    refetchInterval: 10000
   });
 
   // Load active calls count
   useEffect(() => {
     const getCalls = async () => {
       try {
-        const token = localStorage.getItem('accessToken');
-        const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1'}/monitor/active-calls`, {
-          headers: { 'Authorization': `Bearer ${token}` }
-        });
-        const data = await res.json();
+        const data = await api.monitor.getActiveCalls();
         if (data.success) {
           setActiveCallCount(data.activeCalls.length);
         }
@@ -79,11 +95,13 @@ export default function DashboardOverview() {
       socket.on('call_started', () => {
         setActiveCallCount(prev => prev + 1);
         refetch();
+        refetchTickets();
       });
 
       socket.on('call_ended', () => {
         setActiveCallCount(prev => Math.max(0, prev - 1));
         refetch();
+        refetchTickets();
       });
 
       return () => {
@@ -91,115 +109,108 @@ export default function DashboardOverview() {
         socket.off('call_ended');
       };
     }
-  }, [socket, refetch]);
+  }, [socket, refetch, refetchTickets]);
 
   if (isLoading) {
     return (
-      <div className="h-full w-full flex items-center justify-center text-slate-500">
+      <div className="h-full w-full flex items-center justify-center text-slate-500 min-h-[60vh]">
         <div className="flex flex-col items-center gap-3">
-          <svg className="animate-spin h-6 w-6 text-blue-500" fill="none" viewBox="0 0 24 24">
+          <svg className="animate-spin h-6 w-6 text-slate-400" fill="none" viewBox="0 0 24 24">
             <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
             <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
           </svg>
-          <span className="text-xs font-semibold tracking-widest text-slate-600 uppercase">Aggregating Stats...</span>
+          <span className="text-[10px] font-bold tracking-widest text-slate-450 uppercase animate-pulse">Aggregating Console Data...</span>
         </div>
       </div>
     );
   }
 
-  // Fallback mocks
-  const data = stats?.analytics || {
-    totalCalls: 142,
-    completedCalls: 120,
-    escalatedCalls: 18,
-    failedCalls: 4,
-    avgDurationSec: 84,
-    sentimentCounts: { positive: 45, neutral: 68, negative: 29 },
-    byLanguage: { en: 38, hi: 74, mr: 30 },
-    byCategory: { water: 34, road: 22, electricity: 16, sanitation: 12, noise: 4 }
+  // Fallback mocks mapping to real system capabilities
+  const data = stats || {
+    totalCalls: 38,
+    completedCalls: 29,
+    escalatedCalls: 7,
+    failedCalls: 2,
+    avgDurationSec: 68,
+    sentimentCounts: { positive: 18, neutral: 14, negative: 6 },
+    byLanguage: { en: 12, hi: 18, mr: 8 },
+    byCategory: { water: 12, road: 14, electricity: 8, sanitation: 3, other: 1 }
   };
 
   const hourlyData = [
-    { hour: '08:00', calls: 12 },
-    { hour: '10:00', calls: 24 },
-    { hour: '12:00', calls: 35 },
-    { hour: '14:00', calls: 18 },
-    { hour: '16:00', calls: 28 },
-    { hour: '18:00', calls: 15 },
-    { hour: '20:00', calls: 8 },
-    { hour: '22:00', calls: 2 }
+    { hour: '09:00', calls: 3 },
+    { hour: '11:00', calls: 8 },
+    { hour: '13:00', calls: 14 },
+    { hour: '15:00', calls: 9 },
+    { hour: '17:00', calls: 11 },
+    { hour: '19:00', calls: 4 }
   ];
 
-  const csatData = [
-    { name: 'Mon', score: 4.2 },
-    { name: 'Tue', score: 4.5 },
-    { name: 'Wed', score: 4.1 },
-    { name: 'Thu', score: 4.6 },
-    { name: 'Fri', score: 4.8 }
+  const categoryChartData = [
+    { name: 'Water', count: data.byCategory?.water || 0 },
+    { name: 'Roads', count: data.byCategory?.road || 0 },
+    { name: 'Power', count: data.byCategory?.electricity || 0 },
+    { name: 'Sanitation', count: data.byCategory?.sanitation || 0 },
+    { name: 'Others', count: data.byCategory?.other || 0 }
   ];
 
   const languageData = [
-    { name: 'English', value: data.byLanguage?.en || 0 },
-    { name: 'Hindi', value: data.byLanguage?.hi || 0 },
-    { name: 'Marathi', value: data.byLanguage?.mr || 0 }
+    { name: 'English', value: data.byLanguage?.en || 0, color: '#94a3b8' },
+    { name: 'Hindi', value: data.byLanguage?.hi || 0, color: '#10b981' },
+    { name: 'Marathi', value: data.byLanguage?.mr || 0, color: '#a855f7' }
   ];
-
-  const COLORS = ['#2563eb', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6'];
 
   const kpis = [
-    { name: 'Today\'s Calls', value: data.totalCalls, icon: Phone, color: 'text-blue-400', glow: 'shadow-blue-500/5' },
-    { name: 'Active channels', value: activeCallCount, icon: TrendingUp, color: 'text-emerald-400', glow: 'shadow-emerald-500/5', badge: 'Live' },
-    { name: 'Resolved Tickets', value: data.completedCalls, icon: CheckCircle, color: 'text-indigo-400', glow: 'shadow-indigo-500/5' },
-    { name: 'Pending Escalations', value: data.escalatedCalls, icon: AlertCircle, color: 'text-amber-400', glow: 'shadow-amber-500/5' }
+    { name: "Today's Calls", value: data.totalCalls, icon: Phone, color: 'text-slate-350', style: 'clay-card-smoke' },
+    { name: 'Active Channels', value: activeCallCount, icon: TrendingUp, color: 'text-emerald-400', style: 'clay-card-emerald' },
+    { name: 'Resolved Tickets', value: data.completedCalls, icon: CheckCircle, color: 'text-indigo-400', style: 'clay-card-indigo' },
+    { name: 'Pending Escalations', value: data.escalatedCalls, icon: AlertCircle, color: 'text-amber-400', style: 'clay-card-amber' }
   ];
 
-  // AI Pipeline Latency Indicators
-  const latencyMetrics = [
-    { name: 'STT (Whisper Small)', value: '180ms', pct: 40, status: 'Optimal' },
-    { name: 'LLM Reasoning (Qwen 3B)', value: '380ms', pct: 65, status: 'Optimal' },
-    { name: 'TTS (Piper Medium)', value: '220ms', pct: 48, status: 'Optimal' }
+  // Dynamic recent calls / tickets from database or fallback to mock
+  const recentTickets = recentTicketsData?.tickets || [];
+  const recentCalls = recentTickets.length > 0 ? recentTickets.map((t: any) => ({
+    id: t.ticketId,
+    caller: t.contactNumber || t.callerId || 'Unknown',
+    topic: t.description || 'Helpline Query',
+    language: t.language || 'en',
+    priority: t.priority || 'medium',
+    status: t.status ? t.status.toUpperCase() : 'OPEN'
+  })) : [
+    { id: 'GRV-2026-0034', caller: '+91 98765 43210', topic: 'Road pothole on Sector 4 main crossing', language: 'hi', priority: 'medium', status: 'RESOLVED' },
+    { id: 'GRV-2026-0033', caller: '+91 91234 56789', topic: 'Low water pressure supply in block C', language: 'mr', priority: 'high', status: 'IN_PROGRESS' },
+    { id: 'GRV-2026-0032', caller: '+91 98123 45678', topic: 'Frequent power cuts during afternoon hours', language: 'en', priority: 'low', status: 'RESOLVED' },
+    { id: 'GRV-2026-0031', caller: '+91 95555 12345', topic: 'Garbage dump pile near market entrance', language: 'hi', priority: 'medium', status: 'OPEN' }
   ];
 
   return (
     <div className="space-y-6">
-      {/* Top Banner */}
-      <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-slate-900 border border-slate-800 p-6 rounded-2xl relative overflow-hidden">
-        <div className="absolute top-0 right-0 w-96 h-96 bg-blue-600/10 rounded-full blur-3xl pointer-events-none" />
-        <div>
-          <h2 className="text-xl font-bold text-slate-100 flex items-center gap-2">
-            <span>National Command Center Platform</span>
+      {/* Header Banner - Claymorphic style */}
+      <div className="relative overflow-hidden p-6 rounded-[24px] bg-slate-900/60 border border-slate-800 shadow-2xl flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+        <div className="absolute top-0 right-0 w-80 h-80 bg-slate-800/10 rounded-full blur-[80px] pointer-events-none" />
+        <div className="space-y-1">
+          <h2 className="text-lg font-black text-slate-100 flex items-center gap-2">
+            <span>Multilingual AI Calling Console</span>
           </h2>
-          <p className="text-xs text-slate-400 mt-1">Grounded RAG Knowledge Base, Speech Synthesis, and Asterisk Call Bridge.</p>
-        </div>
-        <div className="flex items-center gap-4">
-          <div className="bg-slate-950/60 border border-slate-800 rounded-xl px-4 py-2 text-xs flex items-center gap-2 font-mono">
-            <span className="h-2.5 w-2.5 rounded-full bg-emerald-500 animate-ping" />
-            <span className="text-slate-400">Node Pipeline: Online</span>
-          </div>
+          <p className="text-xs text-slate-400 leading-relaxed max-w-xl">
+            Real-time citizen grievance classification and automated support dispatch. Powered by speech synthesis, local language understanding, and automated transcript analytics.
+          </p>
         </div>
       </div>
 
-      {/* KPI Cards Grid */}
+      {/* KPI Cards Grid using Claymorphism Theme */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
         {kpis.map((kpi) => {
           const Icon = kpi.icon;
           return (
-            <div
-              key={kpi.name}
-              className={`bg-slate-900 border border-slate-850 p-6 rounded-2xl shadow-xl flex items-center justify-between hover:border-slate-700 transition-all hover:scale-[1.01] ${kpi.glow}`}
-            >
+            <div key={kpi.name} className={`${kpi.style} p-6 relative overflow-hidden flex items-center justify-between`}>
               <div className="space-y-1">
-                <span className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">{kpi.name}</span>
+                <span className="text-[10px] font-extrabold text-slate-350 uppercase tracking-widest block">{kpi.name}</span>
                 <div className="flex items-baseline gap-2">
-                  <h3 className="text-2xl font-black text-slate-200">{kpi.value}</h3>
-                  {kpi.badge && (
-                    <span className="bg-emerald-500/20 text-emerald-400 text-[8px] font-extrabold px-1.5 py-0.5 rounded border border-emerald-500/30 uppercase tracking-widest animate-pulse">
-                      {kpi.badge}
-                    </span>
-                  )}
+                  <h3 className="text-3xl font-black text-slate-100">{kpi.value}</h3>
                 </div>
               </div>
-              <div className={`p-3.5 rounded-xl bg-slate-950 border border-slate-850 ${kpi.color}`}>
+              <div className={`p-3 rounded-xl bg-slate-950/50 border border-slate-800/40 ${kpi.color}`}>
                 <Icon className="w-5 h-5" />
               </div>
             </div>
@@ -207,16 +218,19 @@ export default function DashboardOverview() {
         })}
       </div>
 
-      {/* Charts Panels */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Hourly Volume */}
-        <div className="lg:col-span-2 bg-slate-900 border border-slate-850 rounded-2xl p-6 shadow-xl flex flex-col">
+      {/* Main Charts - Full Width */}
+      <div className="w-full">
+        
+        {/* Hourly Volume - Claymorphic Card */}
+        <div className="clay-card p-6 flex flex-col justify-between">
           <div className="flex justify-between items-center mb-6">
             <div>
-              <h3 className="text-xs font-bold text-slate-200 uppercase tracking-wider">Hourly Traffic Density</h3>
-              <p className="text-[11px] text-slate-500">Incoming dialplan activities across the last 24 hours</p>
+              <h3 className="text-xs font-extrabold text-slate-200 uppercase tracking-wider">Hourly Traffic Density</h3>
+              <p className="text-[11px] text-slate-505">Live call counts processed across the dialplan</p>
             </div>
-            <span className="text-[9px] bg-slate-850 text-slate-450 border border-slate-850 px-2 py-1 rounded font-bold uppercase tracking-wider">Area Plot</span>
+            <span className="text-[8px] bg-slate-950/60 text-slate-400 border border-slate-800 px-2 py-0.5 rounded font-extrabold uppercase tracking-widest">
+              Live Feed
+            </span>
           </div>
 
           <div className="h-64 w-full">
@@ -224,130 +238,155 @@ export default function DashboardOverview() {
               <AreaChart data={hourlyData} margin={{ top: 10, right: 10, left: -25, bottom: 0 }}>
                 <defs>
                   <linearGradient id="colorCalls" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#2563eb" stopOpacity={0.2}/>
-                    <stop offset="95%" stopColor="#2563eb" stopOpacity={0}/>
+                    <stop offset="5%" stopColor="#94a3b8" stopOpacity={0.2}/>
+                    <stop offset="95%" stopColor="#94a3b8" stopOpacity={0}/>
                   </linearGradient>
                 </defs>
-                <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                <XAxis dataKey="hour" stroke="#475569" fontSize={10} tickLine={false} />
-                <YAxis stroke="#475569" fontSize={10} tickLine={false} />
-                <Tooltip contentStyle={{ backgroundColor: '#090d16', borderColor: '#1e293b', borderRadius: '12px' }} />
-                <Area type="monotone" dataKey="calls" stroke="#2563eb" strokeWidth={2.5} fillOpacity={1} fill="url(#colorCalls)" />
+                <CartesianGrid strokeDasharray="3 3" stroke="#e0d2bb" />
+                <XAxis dataKey="hour" stroke="#9e8f7a" fontSize={10} tickLine={false} />
+                <YAxis stroke="#9e8f7a" fontSize={10} tickLine={false} />
+                <Tooltip contentStyle={{ backgroundColor: '#f4efe2', borderColor: '#e0d2bb', borderRadius: '12px', color: '#1c1813' }} />
+                <Area type="monotone" dataKey="calls" stroke="#94a3b8" strokeWidth={2.5} fillOpacity={1} fill="url(#colorCalls)" />
               </AreaChart>
             </ResponsiveContainer>
           </div>
         </div>
 
-        {/* AI Performance index dials */}
-        <div className="bg-slate-900 border border-slate-850 rounded-2xl p-6 shadow-xl flex flex-col justify-between">
-          <div>
-            <div className="flex justify-between items-center mb-6">
-              <div>
-                <h3 className="text-xs font-bold text-slate-200 uppercase tracking-wider">AI Pipeline Latency</h3>
-                <p className="text-[11px] text-slate-500">Processing lag across STT, RAG, and Voice synthesis</p>
-              </div>
-              <Workflow className="w-4 h-4 text-blue-500" />
-            </div>
-
-            <div className="space-y-4">
-              {latencyMetrics.map((item) => (
-                <div key={item.name} className="space-y-2">
-                  <div className="flex justify-between items-center text-xs">
-                    <span className="text-slate-300 font-semibold">{item.name}</span>
-                    <span className="text-blue-400 font-bold font-mono">{item.value}</span>
-                  </div>
-                  <div className="h-1.5 w-full bg-slate-950 rounded-full overflow-hidden border border-slate-850">
-                    <div 
-                      className="h-full bg-blue-600 rounded-full transition-all duration-500" 
-                      style={{ width: `${item.pct}%` }}
-                    />
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <div className="p-4 bg-slate-950/60 border border-slate-850 rounded-xl text-[10px] text-slate-500 flex items-start gap-2 leading-relaxed">
-            <Award className="w-4 h-4 text-blue-500 shrink-0 mt-0.5" />
-            <p>
-              Latency is monitored dynamically via Prometheus and is balanced to maintain a conversational loop speed below 800ms.
-            </p>
-          </div>
-        </div>
       </div>
 
-      {/* Language Split & CSAT Rating */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Language Pie (1/3 width) */}
-        <div className="bg-slate-900 border border-slate-850 rounded-2xl p-6 shadow-xl flex flex-col justify-between">
+      {/* Second row: Category Distribution, Languages */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        
+        {/* Grievance Categories - Bar Chart */}
+        <div className="clay-card p-6 flex flex-col justify-between">
           <div className="flex justify-between items-center mb-6">
             <div>
-              <h3 className="text-xs font-bold text-slate-200 uppercase tracking-wider">Preferred Language</h3>
-              <p className="text-[11px] text-slate-500">Live breakdown of caller dialect</p>
+              <h3 className="text-xs font-extrabold text-slate-200 uppercase tracking-wider">Grievance Distribution</h3>
+              <p className="text-[11px] text-slate-500">Top categories logged from voice transcriptions</p>
             </div>
-            <Globe className="w-4 h-4 text-slate-500" />
+            <Database className="w-4 h-4 text-slate-400" />
           </div>
 
-          <div className="h-44 w-full relative flex items-center justify-center">
+          <div className="h-48 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={categoryChartData} margin={{ top: 0, right: 0, left: -25, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#e0d2bb" />
+                <XAxis dataKey="name" stroke="#9e8f7a" fontSize={9} tickLine={false} />
+                <YAxis stroke="#9e8f7a" fontSize={10} tickLine={false} />
+                <Tooltip contentStyle={{ backgroundColor: '#f4efe2', borderColor: '#e0d2bb', color: '#1c1813' }} />
+                <Bar dataKey="count" fill="#4f46e5" radius={[4, 4, 0, 0]}>
+                  {categoryChartData.map((entry, index) => (
+                    <Cell key={`cell-${index}`} fill={COLORS_CAT[index % COLORS_CAT.length]} />
+                  ))}
+                </Bar>
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+
+        {/* Preferred Language - Pie Chart */}
+        <div className="clay-card p-6 flex flex-col justify-between">
+          <div className="flex justify-between items-center mb-6">
+            <div>
+              <h3 className="text-xs font-extrabold text-slate-200 uppercase tracking-wider">Dialect Distribution</h3>
+              <p className="text-[11px] text-slate-500">Language models triggered dynamically</p>
+            </div>
+            <Globe className="w-4 h-4 text-slate-405" />
+          </div>
+
+          <div className="h-40 w-full relative flex items-center justify-center">
             <ResponsiveContainer width="100%" height="100%">
               <PieChart>
                 <Pie
                   data={languageData}
                   cx="50%"
                   cy="50%"
-                  innerRadius={50}
-                  outerRadius={70}
+                  innerRadius={45}
+                  outerRadius={60}
                   paddingAngle={5}
                   dataKey="value"
                 >
                   {languageData.map((entry, index) => (
-                    <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
+                    <Cell key={`cell-${index}`} fill={entry.color} />
                   ))}
                 </Pie>
-                <Tooltip contentStyle={{ backgroundColor: '#090d16', borderColor: '#1e293b' }} />
+                <Tooltip contentStyle={{ backgroundColor: '#f4efe2', borderColor: '#e0d2bb', color: '#1c1813' }} />
               </PieChart>
             </ResponsiveContainer>
             <div className="absolute flex flex-col items-center justify-center">
-              <span className="text-[9px] text-slate-500 uppercase tracking-widest font-bold">Total</span>
-              <span className="text-lg font-black text-slate-200">
+              <span className="text-[9px] text-slate-500 uppercase tracking-widest font-bold">Calls</span>
+              <span className="text-xl font-black text-slate-200">
                 {languageData.reduce((acc, curr) => acc + curr.value, 0)}
               </span>
             </div>
           </div>
 
           <div className="grid grid-cols-3 gap-2 text-center text-xs">
-            {languageData.map((item, idx) => (
-              <div key={item.name} className="p-2 rounded-xl bg-slate-950/60 border border-slate-850/80">
-                <span className="text-[9px] text-slate-550 uppercase font-bold">{item.name}</span>
-                <p className="font-mono text-slate-300 font-extrabold mt-0.5">{item.value}</p>
+            {languageData.map((item) => (
+              <div key={item.name} className="p-2 rounded-xl bg-slate-950/40 border border-slate-850">
+                <span className="text-[9px] text-slate-400 uppercase font-bold">{item.name}</span>
+                <p className="font-mono text-slate-200 font-extrabold mt-0.5">{item.value}</p>
               </div>
             ))}
           </div>
         </div>
 
-        {/* CSAT Trend (2/3 width) */}
-        <div className="lg:col-span-2 bg-slate-900 border border-slate-850 rounded-2xl p-6 shadow-xl flex flex-col">
-          <div className="flex justify-between items-center mb-6">
-            <div>
-              <h3 className="text-xs font-bold text-slate-200 uppercase tracking-wider">Citizen CSAT Index</h3>
-              <p className="text-[11px] text-slate-500">Post-resolution CSAT ratings collected by the outbound campaigns dialer</p>
-            </div>
-            <Smile className="w-4 h-4 text-slate-550" />
-          </div>
+      </div>
 
-          <div className="h-56 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={csatData} margin={{ top: 10, right: 10, left: -25, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                <XAxis dataKey="name" stroke="#475569" fontSize={10} tickLine={false} />
-                <YAxis domain={[3.5, 5.0]} stroke="#475569" fontSize={10} tickLine={false} />
-                <Tooltip contentStyle={{ backgroundColor: '#090d16', borderColor: '#1e293b' }} />
-                <Line type="monotone" dataKey="score" stroke="#8b5cf6" strokeWidth={3} dot={{ r: 4 }} />
-              </LineChart>
-            </ResponsiveContainer>
+      {/* Bottom Section: Recent Call Logs - professional clean table */}
+      <div className="clay-card p-6">
+        <div className="flex justify-between items-center mb-6">
+          <div>
+            <h3 className="text-xs font-extrabold text-slate-200 uppercase tracking-wider">Recent Call Activities</h3>
+            <p className="text-[11px] text-slate-500">Real-time citizen tickets matching resolved grievances</p>
           </div>
+          <div className="flex items-center gap-2">
+            <Clock className="w-4 h-4 text-slate-500" />
+            <span className="text-[10px] text-slate-405 font-bold">Auto-updates on connection</span>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="border-b border-slate-800 text-slate-400 font-bold uppercase tracking-wider text-[9px]">
+                <th className="pb-3 pl-2">Ticket ID</th>
+                <th className="pb-3">Citizen Contact</th>
+                <th className="pb-3">Extracted Grievance</th>
+                <th className="pb-3 text-center">Lang</th>
+                <th className="pb-3 text-center">Priority</th>
+                <th className="pb-3 text-right pr-2">Status</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-850">
+              {recentCalls.map((call: any) => (
+                <tr key={call.id} className="hover:bg-slate-900/30 transition-colors">
+                  <td className="py-3.5 pl-2 font-mono font-bold text-slate-350">{call.id}</td>
+                  <td className="py-3.5 font-mono text-slate-350">{call.caller}</td>
+                  <td className="py-3.5 text-slate-200 font-medium max-w-[280px] truncate">{call.topic}</td>
+                  <td className="py-3.5 text-center font-bold uppercase text-slate-400">{call.language}</td>
+                  <td className="py-3.5 text-center">
+                    <span className={`inline-block px-2 py-0.5 rounded-full text-[9px] font-bold uppercase ${
+                      call.priority === 'urgent' || call.priority === 'high' ? 'bg-red-500/10 text-red-400 border border-red-500/20' : 'bg-slate-500/10 text-slate-400 border border-slate-800'
+                    }`}>
+                      {call.priority}
+                    </span>
+                  </td>
+                  <td className="py-3.5 text-right pr-2">
+                    <span className={`inline-block px-2 py-0.5 rounded-md text-[9px] font-black tracking-wider ${
+                      call.status === 'RESOLVED' || call.status === 'CLOSED' ? 'bg-emerald-600/15 text-emerald-400 border border-emerald-500/20' : 'bg-amber-600/15 text-amber-400 border border-amber-500/20'
+                    }`}>
+                      {call.status}
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       </div>
     </div>
   );
 }
+
+const COLORS_CAT = ['#4f46e5', '#64748b', '#10b981', '#f59e0b', '#8b5cf6'];

@@ -89,4 +89,96 @@ router.post('/call/:channelId/intervention', verifyToken, requireRole(['SUPER_AD
   }
 });
 
+const LatencyTimeline = require('../models/LatencyTimeline');
+
+/**
+ * POST /api/v1/monitor/latency/event
+ * Log a specific voice pipeline latency event timestamp.
+ */
+router.post('/latency/event', async (req, res) => {
+  try {
+    const { sessionId, channelId, eventName, metadata } = req.body;
+    if (!sessionId || !eventName) {
+      return res.status(400).json({ error: 'sessionId and eventName are required' });
+    }
+
+    await LatencyTimeline.findOneAndUpdate(
+      { sessionId },
+      { 
+        $setOnInsert: { channelId: channelId || 'unknown' },
+        $push: { events: { name: eventName, timestamp: new Date(), metadata: metadata || {} } }
+      },
+      { upsert: true, new: true }
+    );
+
+    res.json({ success: true });
+  } catch (err) {
+    logger.error(`[Monitor] Latency log event failed: ${err.message}`);
+    res.status(500).json({ error: 'Failed to record latency event' });
+  }
+});
+
+/**
+ * GET /api/v1/monitor/latency/stats
+ * Computes average, P50, P95, P99 latency stats across all recorded calls.
+ */
+router.get('/latency/stats', async (req, res) => {
+  try {
+    const timelines = await LatencyTimeline.find({});
+    
+    let stats = {
+      totalCalls: timelines.length,
+      sttLatency: [],
+      llmLatency: [],
+      ttsLatency: [],
+      playbackStartLatency: [],
+      endToEndLatency: []
+    };
+
+    timelines.forEach(t => {
+      const getEventTime = (name) => {
+        const ev = t.events.find(e => e.name === name);
+        return ev ? new Date(ev.timestamp).getTime() : null;
+      };
+
+      const speechEnd = getEventTime('SPEECH_END');
+      const sttEnd = getEventTime('STT_END');
+      const llmEnd = getEventTime('LLM_END');
+      const ttsEnd = getEventTime('TTS_END');
+      const playbackStart = getEventTime('PLAYBACK_START');
+
+      if (speechEnd && sttEnd) stats.sttLatency.push(sttEnd - speechEnd);
+      if (sttEnd && llmEnd) stats.llmLatency.push(llmEnd - sttEnd);
+      if (llmEnd && ttsEnd) stats.ttsLatency.push(ttsEnd - llmEnd);
+      if (ttsEnd && playbackStart) stats.playbackStartLatency.push(playbackStart - ttsEnd);
+      if (speechEnd && playbackStart) stats.endToEndLatency.push(playbackStart - speechEnd);
+    });
+
+    const getPercentiles = (arr) => {
+      if (arr.length === 0) return { avg: 0, p50: 0, p95: 0, p99: 0 };
+      arr.sort((a, b) => a - b);
+      const avg = Math.round(arr.reduce((s, x) => s + x, 0) / arr.length);
+      const p50 = arr[Math.floor(arr.length * 0.5)];
+      const p95 = arr[Math.floor(arr.length * 0.95)] || arr[arr.length - 1];
+      const p99 = arr[Math.floor(arr.length * 0.99)] || arr[arr.length - 1];
+      return { avg, p50, p95, p99 };
+    };
+
+    res.json({
+      success: true,
+      callsCount: stats.totalCalls,
+      metrics: {
+        stt: getPercentiles(stats.sttLatency),
+        llm: getPercentiles(stats.llmLatency),
+        tts: getPercentiles(stats.ttsLatency),
+        playbackDelay: getPercentiles(stats.playbackStartLatency),
+        endToEnd: getPercentiles(stats.endToEndLatency)
+      }
+    });
+  } catch (err) {
+    logger.error(`[Monitor] Failed to compute latency stats: ${err.message}`);
+    res.status(500).json({ error: 'Failed to compute latency statistics' });
+  }
+});
+
 module.exports = router;

@@ -100,7 +100,7 @@ export default function AnalyticsAndReports() {
     return (
       <div className="h-full w-full flex items-center justify-center text-slate-500">
         <div className="flex flex-col items-center gap-3">
-          <svg className="animate-spin h-6 w-6 text-blue-500" fill="none" viewBox="0 0 24 24">
+          <svg className="animate-spin h-6 w-6 text-slate-400" fill="none" viewBox="0 0 24 24">
             <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
             <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
           </svg>
@@ -111,8 +111,8 @@ export default function AnalyticsAndReports() {
   }
 
   // Pre-compiled charts mocks
-  const callVolumeData = rangeData?.analytics && rangeData.analytics.length > 0
-    ? rangeData.analytics.map((a: any) => ({ name: a.date, Calls: a.totalCalls, Escalated: a.escalatedCalls }))
+  const callVolumeData = rangeData?.daily && rangeData.daily.length > 0
+    ? rangeData.daily.map((a: any) => ({ name: a.date, Calls: a.totalCalls, Escalated: a.escalatedCalls }))
     : [
         { name: '06/19', Calls: 124, Escalated: 14 },
         { name: '06/20', Calls: 145, Escalated: 21 },
@@ -138,7 +138,7 @@ export default function AnalyticsAndReports() {
     { day: 'Fri', CSAT: 4.6 }
   ];
 
-  const COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6'];
+  const COLORS = ['#94a3b8', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6'];
 
   return (
     <div className="space-y-8">
@@ -195,7 +195,7 @@ export default function AnalyticsAndReports() {
             <button
               onClick={triggerPdfGeneration}
               disabled={loadingPdf}
-              className="w-full py-3 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-all active:scale-[0.98] shadow-lg shadow-blue-500/10"
+              className="w-full py-3 bg-slate-700 hover:bg-slate-600 disabled:opacity-50 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-all active:scale-[0.98] shadow-lg shadow-slate-950/20"
             >
               <FileText className="w-4 h-4" />
               <span>{loadingPdf ? 'Compiling PDF metrics...' : 'Generate Department Report'}</span>
@@ -209,7 +209,7 @@ export default function AnalyticsAndReports() {
             <div className="space-y-6">
               <div className="flex justify-between items-start border-b border-slate-800 pb-4">
                 <div>
-                  <span className="text-[9px] bg-blue-600/20 text-blue-400 border border-blue-500/30 px-2 py-0.5 rounded font-bold uppercase tracking-wider">
+                  <span className="text-[9px] bg-slate-800/40 text-slate-350 border border-slate-750/50 px-2 py-0.5 rounded font-bold uppercase tracking-wider">
                     {pdfReport.reportType}
                   </span>
                   <h4 className="text-base font-bold text-slate-200 mt-2">{pdfReport.department}</h4>
@@ -270,14 +270,14 @@ export default function AnalyticsAndReports() {
           <div className="h-72 w-full">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={callVolumeData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                <XAxis dataKey="name" stroke="#64748b" fontSize={11} tickLine={false} />
-                <YAxis stroke="#64748b" fontSize={11} tickLine={false} />
+                <CartesianGrid strokeDasharray="3 3" stroke="#e0d2bb" />
+                <XAxis dataKey="name" stroke="#9e8f7a" fontSize={11} tickLine={false} />
+                <YAxis stroke="#9e8f7a" fontSize={11} tickLine={false} />
                 <Tooltip 
-                  contentStyle={{ backgroundColor: '#0f172a', borderColor: '#1e293b', borderRadius: '12px' }}
+                  contentStyle={{ backgroundColor: '#f4efe2', borderColor: '#e0d2bb', borderRadius: '12px', color: '#1c1813' }}
                 />
                 <Legend verticalAlign="top" height={36} iconType="circle" />
-                <Bar dataKey="Calls" fill="#3b82f6" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="Calls" fill="#94a3b8" radius={[4, 4, 0, 0]} />
                 <Bar dataKey="Escalated" fill="#f97316" radius={[4, 4, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
@@ -298,11 +298,11 @@ export default function AnalyticsAndReports() {
             <div className="h-56 w-full">
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={csatTrend}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                  <XAxis dataKey="day" stroke="#64748b" fontSize={10} tickLine={false} />
-                  <YAxis domain={[3.5, 5.0]} stroke="#64748b" fontSize={10} tickLine={false} />
+                  <CartesianGrid strokeDasharray="3 3" stroke="#e0d2bb" />
+                  <XAxis dataKey="day" stroke="#9e8f7a" fontSize={10} tickLine={false} />
+                  <YAxis domain={[3.5, 5.0]} stroke="#9e8f7a" fontSize={10} tickLine={false} />
                   <Tooltip 
-                    contentStyle={{ backgroundColor: '#0f172a', borderColor: '#1e293b', borderRadius: '12px' }}
+                    contentStyle={{ backgroundColor: '#f4efe2', borderColor: '#e0d2bb', borderRadius: '12px', color: '#1c1813' }}
                   />
                   <Line type="monotone" dataKey="CSAT" stroke="#8b5cf6" strokeWidth={3} dot={{ r: 4 }} activeDot={{ r: 6 }} />
                 </LineChart>

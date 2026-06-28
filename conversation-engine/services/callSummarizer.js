@@ -17,7 +17,7 @@ const logger = require('../utils/logger');
 
 const OLLAMA_URL = 'http://llm:11434';
 const MODEL = process.env.OLLAMA_MODEL || 'qwen2.5:0.5b';
-const SUMMARIZE_TIMEOUT_MS = 20000;
+const SUMMARIZE_TIMEOUT_MS = 60000;
 
 /**
  * Builds the summarization prompt from a session's turn history.

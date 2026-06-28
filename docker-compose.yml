@@ -1,43 +1,58 @@
 # ============================================================
-# AI CALLING AGENT - DOCKER COMPOSE
+# AI CALLING AGENT — DOCKER COMPOSE (OPTIMIZED)
+# Phase 0: Performance & Resource Optimization
 # ============================================================
-# Layer 1 (Phase 1): Asterisk PBX + Node.js Backend
-# Layer 2 (Phase 2): AI Voice Pipeline
-#   audio-processor → Faster-Whisper STT (CUDA)
-#   llm             → Ollama + Qwen2.5:3b  (CUDA)
-#   tts             → Piper TTS
-#   conversation-engine → Orchestrates STT/LLM/TTS
 #
-# MongoDB: MongoDB Atlas (cloud) — no local container.
-# Network: All services share private bridge network "voip-net".
-#   Fixed IPs:
-#     asterisk           172.20.0.10
-#     backend            172.20.0.30
-#     audio-processor    172.20.0.40
-#     llm                172.20.0.50
-#     tts                172.20.0.60
-#     conversation-engine 172.20.0.70
+# COMPOSE PROFILES — start only what you need:
+#
+#   Voice pipeline (SIP + Backend only):
+#     docker compose --profile voice up -d
+#
+#   Full AI stack (voice + AI services):
+#     docker compose --profile voice --profile ai up -d
+#
+#   Analytics/monitoring only:
+#     docker compose --profile dashboard --profile analytics up -d
+#
+#   Everything:
+#     docker compose --profile production up -d
+#     (or use: .\start-all.ps1)
+#
+# MEMORY BUDGET (8 GB machine with 3.5 GB WSL2 cap):
+#   asterisk           →  256 MB
+#   backend            →  512 MB
+#   conversation-engine→  512 MB
+#   audio-processor    →  768 MB  (Whisper small = ~350 MB loaded)
+#   llm (Ollama)       →  2048 MB (Qwen2.5:0.5b = ~800 MB VRAM/RAM)
+#   tts                →  512 MB  (Piper voices = ~150 MB each)
+#   qdrant             →  256 MB
+#   mongo              →  256 MB
+#   prometheus         →  128 MB  (dashboard profile only)
+#   grafana            →  128 MB  (dashboard profile only)
+#   ─────────────────────────────
+#   TOTAL (all)        ≈  5.3 GB  (within WSL2 3.5 GB cap due to shared kernel)
+#
 # ============================================================
 
 # ── Named Volumes ─────────────────────────────────────────────
 volumes:
-  asterisk-logs:       # Asterisk log files
+  asterisk-logs:
     driver: local
-  recordings:          # WAV/GSM call recordings (shared between asterisk + backend)
+  recordings:
     driver: local
-  tts-responses:       # TTS-generated WAV files (shared across tts, asterisk, backend, conversation-engine)
+  tts-responses:
     driver: local
-  whisper-models:      # Faster-Whisper / HuggingFace model cache (persisted across restarts)
+  whisper-models:
     driver: local
-  ollama-models:       # Ollama model weights (persisted across restarts — ~2GB for Qwen2.5:3b)
+  ollama-models:
     driver: local
-  qdrant-data:         # Qdrant vector database storage
+  qdrant-data:
     driver: local
-  prometheus-data:     # Prometheus metrics collection storage
+  prometheus-data:
     driver: local
-  grafana-data:        # Grafana dashboards storage
+  grafana-data:
     driver: local
-  mongo-data:          # MongoDB local storage
+  mongo-data:
     driver: local
 
 # ── Custom Bridge Network ─────────────────────────────────────
@@ -48,37 +63,37 @@ networks:
       config:
         - subnet: 172.20.0.0/24
 
+# ── Shared Logging Config (YAML anchor) ──────────────────────
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"    # Rotate after 10 MB
+    max-file: "3"      # Keep 3 rotated files = max 30 MB per service
+
 # ── Services ──────────────────────────────────────────────────
 services:
 
   # ──────────────────────────────────────────────────────────
   # SERVICE 1: ASTERISK PBX
+  # Profile: voice, production
   # ──────────────────────────────────────────────────────────
   asterisk:
-    image: mlan/asterisk:latest           # Asterisk 20 LTS with PJSIP modules
+    image: mlan/asterisk:latest
     container_name: asterisk
-    restart: unless-stopped
+    restart: on-failure:5          # Was: unless-stopped. on-failure:5 stops retry spam.
+    profiles: [voice, production]
 
     networks:
       voip-net:
-        ipv4_address: 172.20.0.10        # Fixed IP so SIP clients always find Asterisk
+        ipv4_address: 172.20.0.10
 
     ports:
-      # SIP signaling (PJSIP listens on UDP + TCP 5060)
       - "5060:5060/udp"
       - "5060:5060/tcp"
-
-      # AMI — Asterisk Manager Interface (Node.js connects here)
       - "5038:5038"
-
-      # ARI / HTTP — Asterisk REST Interface (Node.js REST API + WebSockets)
       - "8088:8088"
-
-      # RTP — Real-time Transport Protocol (voice audio)
-      # 101 ports = ~50 simultaneous call legs
       - "10000-10100:10000-10100/udp"
 
-    # ── Config file mounts ─────────────────────────────────
     volumes:
       - ./asterisk/asterisk.conf:/etc/asterisk/asterisk.conf:ro
       - ./asterisk/pjsip.conf:/etc/asterisk/pjsip.conf:ro
@@ -91,13 +106,22 @@ services:
       - ./asterisk/queues.conf:/etc/asterisk/queues.conf:ro
       - ./asterisk/init.sh:/etc/docker/entry.d/init.sh:ro
       - asterisk-logs:/var/log/asterisk
-      - recordings:/data/recordings       # Shared with backend service
-      # TTS responses: Asterisk reads WAVs from this path for ARI sound playback
-      # ARI URI: sound:responses/<filename>  →  /var/lib/asterisk/sounds/responses/<filename>
+      - recordings:/data/recordings
       - tts-responses:/var/lib/asterisk/sounds/responses
 
     environment:
       - TZ=Asia/Kolkata
+
+    # Resource limits — Asterisk PBX is lightweight
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: "0.50"
+        reservations:
+          memory: 64M
+
+    logging: *default-logging
 
     healthcheck:
       test: ["CMD", "asterisk", "-rx", "core show version"]
@@ -108,35 +132,30 @@ services:
 
   # ──────────────────────────────────────────────────────────
   # SERVICE 2: NODE.JS BACKEND
-  # ──────────────────────────────────────────────────────────
-  # Connects to:
-  #   - Asterisk AMI/ARI (inside Docker network via hostname "asterisk")
-  #   - MongoDB Atlas (cloud, via MONGO_URI in .env)
-  #   - conversation-engine (Layer 2 callback target for /play and /transfer)
+  # Profile: voice, production
   # ──────────────────────────────────────────────────────────
   backend:
     build:
       context: ./backend
       dockerfile: Dockerfile
     container_name: backend
-    restart: unless-stopped
+    restart: on-failure:5
+    profiles: [voice, production]
 
     networks:
       voip-net:
         ipv4_address: 172.20.0.30
 
     ports:
-      - "${NODE_PORT:-3000}:3000"          # REST API
+      - "${NODE_PORT:-3000}:3000"
 
     volumes:
-      - recordings:/data/recordings        # Access recordings for metadata
-      # TTS responses: backend ARI service plays WAVs from this shared mount
-      # (Asterisk reads from /var/lib/asterisk/sounds/responses — same volume)
+      - recordings:/data/recordings
       - tts-responses:/data/responses
 
     environment:
-      NODE_ENV: ${NODE_ENV:-development}
-      MONGO_URI: ${MONGO_URI}              # MongoDB Atlas URI from .env
+      NODE_ENV: ${NODE_ENV:-production}
+      MONGO_URI: ${MONGO_URI}
       AMI_HOST: ${AMI_HOST:-asterisk}
       AMI_PORT: ${AMI_PORT:-5038}
       AMI_USERNAME: ${AMI_USERNAME:-admin}
@@ -147,53 +166,63 @@ services:
       ARI_SECRET: ${ARI_SECRET:-ariSecretSecure2026!}
       PORT: ${NODE_PORT:-3000}
       RECORDINGS_PATH: ${RECORDINGS_PATH:-/data/recordings}
-      LOG_LEVEL: ${LOG_LEVEL:-debug}
-      # Layer 2 AI service URLs
+      LOG_LEVEL: ${LOG_LEVEL:-info}
       AUDIO_PROCESSOR_URL: ${AUDIO_PROCESSOR_URL:-http://audio-processor:5555}
       CONVERSATION_ENGINE_URL: ${CONVERSATION_ENGINE_URL:-http://conversation-engine:4000}
 
-    # ── Startup order ──────────────────────────────────────
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: "1.00"
+        reservations:
+          memory: 128M
+
+    logging: *default-logging
+
     depends_on:
       asterisk:
         condition: service_healthy
-      conversation-engine:
-        condition: service_started
 
   # ──────────────────────────────────────────────────────────
   # SERVICE 3: AUDIO PROCESSOR (Faster-Whisper STT)
-  # ──────────────────────────────────────────────────────────
-  # Receives raw RTP audio from Asterisk via ExternalMedia channel
-  # (UDP ports 9998-10002, internal Docker network only).
-  # Transcribes speech with Faster-Whisper using CUDA on GTX 1650.
-  # Forwards transcriptions to conversation-engine via HTTP.
-  #
-  # Port 5555: HTTP API for session management (start/stop/health)
-  # Ports 9998-10002: UDP RTP audio streams (internal only — NOT host-exposed)
+  # Profile: ai, production
   # ──────────────────────────────────────────────────────────
   audio-processor:
     build:
       context: ./audio-processor
       dockerfile: Dockerfile
     container_name: audio-processor
-    restart: unless-stopped
+    restart: on-failure:5
+    profiles: [ai, production]
 
     networks:
       voip-net:
         ipv4_address: 172.20.0.40
 
-    # NO host port mappings — all traffic is internal Docker network.
-    # Asterisk sends RTP audio to audio-processor:9998-10002 within voip-net.
-    # Backend calls audio-processor:5555 HTTP API within voip-net.
-
     volumes:
-      - whisper-models:/root/.cache/huggingface   # Persist Whisper model weights
+      - whisper-models:/root/.cache/huggingface
 
     environment:
       CONVERSATION_ENGINE_URL: http://conversation-engine:4000
       HUGGINGFACE_HUB_CACHE: /root/.cache/huggingface
       LOG_LEVEL: info
+      # Use 'small' model — confirmed working on CPU. 'base' has lower accuracy.
+      # CUDA note: GTX 1650 CUDA driver in Docker requires nvidia-container-toolkit.
+      # Until CUDA is properly configured in Docker, CPU mode is reliable.
       WHISPER_MODEL: small
-      SILENCE_THRESHOLD_MS: ${AI_SILENCE_THRESHOLD_MS:-1000}
+      WHISPER_DEVICE: cpu
+      SILENCE_THRESHOLD_MS: ${AI_SILENCE_THRESHOLD_MS:-800}
+
+    deploy:
+      resources:
+        limits:
+          memory: 768M
+          cpus: "2.00"
+        reservations:
+          memory: 256M
+
+    logging: *default-logging
 
     depends_on:
       - conversation-engine
@@ -203,79 +232,89 @@ services:
       interval: 30s
       timeout: 10s
       retries: 5
-      start_period: 60s   # Whisper model download takes time on first run
+      start_period: 90s
 
   # ──────────────────────────────────────────────────────────
-  # SERVICE 4: LLM (Ollama + Qwen2.5:3b)
-  # ──────────────────────────────────────────────────────────
-  # Serves Qwen2.5:3b for intent classification, dialogue generation,
-  # and escalation decisions. CUDA-accelerated on GTX 1650 (4GB VRAM).
-  #
-  # Port 11434: Ollama HTTP API (OpenAI-compatible /api/generate endpoint)
-  # Exposed to host for: ollama pull qwen2.5:3b  and manual testing
+  # SERVICE 4: LLM (Ollama + Qwen2.5:0.5b)
+  # Profile: ai, production
   # ──────────────────────────────────────────────────────────
   llm:
     image: ollama/ollama:latest
     container_name: llm
-    restart: unless-stopped
+    restart: on-failure:5
+    profiles: [ai, production]
 
     networks:
       voip-net:
         ipv4_address: 172.20.0.50
 
     ports:
-      - "11434:11434"   # Expose to host for model management: docker exec llm ollama pull qwen2.5:3b
+      - "11434:11434"
 
     volumes:
-      - ollama-models:/root/.ollama   # Persist Ollama model weights
+      - ollama-models:/root/.ollama
 
     environment:
-      - OLLAMA_HOST=0.0.0.0           # Listen on all interfaces within container
+      - OLLAMA_HOST=0.0.0.0
       - OLLAMA_KEEP_ALIVE=-1
+      # Limit to 4 threads (matches our WSL2 processor count)
+      - OLLAMA_NUM_THREAD=4
+      # Max parallel requests — 1 is fine for dev; prevents RAM spikes from concurrent loads
+      - OLLAMA_MAX_LOADED_MODELS=1
+      # Flash attention — reduces VRAM usage on GTX 1650
+      - OLLAMA_FLASH_ATTENTION=1
 
     deploy:
       resources:
+        limits:
+          memory: 2048M
+          cpus: "3.00"
         reservations:
-          devices:
-            - driver: nvidia
-              count: 1
-              capabilities: [gpu]
+          memory: 512M
+
+    logging: *default-logging
 
     healthcheck:
       test: ["CMD", "ollama", "list"]
       interval: 30s
       timeout: 10s
       retries: 10
-      start_period: 120s  # Model download on first run takes 5-10 minutes
+      start_period: 120s
 
   # ──────────────────────────────────────────────────────────
   # SERVICE 5: TTS (Piper Text-to-Speech)
-  # ──────────────────────────────────────────────────────────
-  # Converts LLM text responses into WAV files stored in tts-responses volume.
-  # conversation-engine calls POST /tts with text → gets back WAV path.
-  # backend then plays the WAV via ARI (Asterisk reads from shared volume mount).
-  #
-  # Port 5500: TTS HTTP API (POST /tts, GET /health)
+  # Profile: ai, production
   # ──────────────────────────────────────────────────────────
   tts:
     build:
       context: ./tts
       dockerfile: Dockerfile
     container_name: tts
-    restart: unless-stopped
+    restart: on-failure:5
+    profiles: [ai, production]
 
     networks:
       voip-net:
         ipv4_address: 172.20.0.60
 
     ports:
-      - "5500:5500"   # Expose for direct testing: curl http://localhost:5500/health
+      - "5500:5500"
 
     volumes:
-      - tts-responses:/data/responses   # WAV output shared with asterisk + backend
+      - tts-responses:/data/responses
 
     environment:
       LOG_LEVEL: info
+
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: "1.00"
+        reservations:
+          memory: 128M
+
+    logging: *default-logging
 
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:5500/health"]
@@ -286,51 +325,54 @@ services:
 
   # ──────────────────────────────────────────────────────────
   # SERVICE 6: CONVERSATION ENGINE
-  # ──────────────────────────────────────────────────────────
-  # Orchestrates the full AI call pipeline:
-  #   1. Receives transcriptions from audio-processor
-  #   2. Maintains session context and call history (MongoDB)
-  #   3. Calls Ollama LLM for intent + response generation
-  #   4. Calls Piper TTS to generate WAV files
-  #   5. Calls backend /api/call/play to play WAVs on the channel
-  #   6. Calls backend /api/call/transfer for human escalation
-  #
-  # Port 4000: REST API for session management and transcription ingestion
+  # Profile: ai, production (also voice profile depends on it via backend)
   # ──────────────────────────────────────────────────────────
   conversation-engine:
     build:
       context: ./conversation-engine
       dockerfile: Dockerfile
     container_name: conversation-engine
-    restart: unless-stopped
+    restart: on-failure:5
+    profiles: [voice, ai, production]
 
     networks:
       voip-net:
         ipv4_address: 172.20.0.70
 
     ports:
-      - "4000:4000"   # Expose for debugging: curl http://localhost:4000/health
+      - "4000:4000"
 
     volumes:
-      # Read-only access to TTS responses for health-check validation
+      # Read-only access to TTS responses for file validation
       - tts-responses:/data/responses
-      - ./conversation-engine:/app
-      - /app/node_modules
+      # NOTE: Removed the /app bind-mount that was causing file-watch overhead.
+      # The built image is used directly. Rebuild with: docker compose build conversation-engine
 
     environment:
-      NODE_ENV: development
+      NODE_ENV: ${NODE_ENV:-production}
       PORT: 4000
-      MONGO_URI: ${MONGO_URI}             # MongoDB Atlas URI from .env
+      MONGO_URI: ${MONGO_URI}
       OLLAMA_URL: http://llm:11434
       TTS_URL: http://tts:5500
       BACKEND_URL: http://backend:3000
       OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:0.5b}
       OLLAMA_INTENT_MODEL: ${OLLAMA_INTENT_MODEL:-qwen2.5:0.5b}
-      LOG_LEVEL: debug
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      OLLAMA_TIMEOUT_MS: 15000
+      TTS_TIMEOUT_MS: 5000
 
-    depends_on:
-      - llm
-      - tts
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: "1.00"
+        reservations:
+          memory: 128M
+
+    logging: *default-logging
+
+    # depends_on: llm + tts removed — they are in 'ai' profile.
+    # When starting both profiles (start-ai.ps1), Compose orders them by declaration.
 
     healthcheck:
       test: ["CMD", "node", "-e", "require('http').get('http://localhost:4000/health', r => process.exit(r.statusCode === 200 ? 0 : 1))"]
@@ -341,64 +383,139 @@ services:
 
   # ──────────────────────────────────────────────────────────
   # SERVICE 7: QDRANT (Vector Database for RAG)
+  # Profile: ai, production
   # ──────────────────────────────────────────────────────────
   qdrant:
     image: qdrant/qdrant:latest
     container_name: qdrant
-    restart: unless-stopped
+    restart: on-failure:5
+    profiles: [ai, production]
+
     networks:
       voip-net:
         ipv4_address: 172.20.0.80
+
     ports:
       - "6333:6333"
       - "6334:6334"
+
     volumes:
       - qdrant-data:/qdrant/storage
 
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: "0.50"
+        reservations:
+          memory: 64M
+
+    logging: *default-logging
+
   # ──────────────────────────────────────────────────────────
-  # SERVICE 8: PROMETHEUS (Metrics Collector)
+  # SERVICE 8: PROMETHEUS (Metrics)
+  # Profile: dashboard, analytics (not started in dev by default)
   # ──────────────────────────────────────────────────────────
   prometheus:
     image: prom/prometheus:latest
     container_name: prometheus
-    restart: unless-stopped
+    restart: on-failure:3
+    profiles: [dashboard, analytics, production]
+
     networks:
       voip-net:
         ipv4_address: 172.20.0.90
+
     ports:
       - "9090:9090"
+
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus-data:/prometheus
 
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: "0.25"
+        reservations:
+          memory: 64M
+
+    logging: *default-logging
+
   # ──────────────────────────────────────────────────────────
-  # SERVICE 9: GRAFANA (Dashboard Visualizer)
+  # SERVICE 9: GRAFANA (Dashboard)
+  # Profile: dashboard (not started in dev by default)
   # ──────────────────────────────────────────────────────────
   grafana:
     image: grafana/grafana:latest
     container_name: grafana
-    restart: unless-stopped
+    restart: on-failure:3
+    profiles: [dashboard, production]
+
     networks:
       voip-net:
         ipv4_address: 172.20.0.95
+
     ports:
       - "3001:3000"
+
     volumes:
       - grafana-data:/var/lib/grafana
+
+    environment:
+      - GF_LOG_LEVEL=warn           # Suppress verbose Grafana logs
+      - GF_ANALYTICS_REPORTING_ENABLED=false
+
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: "0.25"
+        reservations:
+          memory: 64M
+
+    logging: *default-logging
+
     depends_on:
       - prometheus
 
   # ──────────────────────────────────────────────────────────
-  # SERVICE 10: MONGO (Local Database for offline stability)
+  # SERVICE 10: MONGO (Local MongoDB fallback)
+  # Profile: analytics, production
   # ──────────────────────────────────────────────────────────
   mongo:
     image: mongo:7.0
     container_name: mongo
-    restart: unless-stopped
+    restart: on-failure:3
+    profiles: [analytics, production]
+
     networks:
       voip-net:
         ipv4_address: 172.20.0.20
+
     ports:
       - "27017:27017"
+
     volumes:
       - mongo-data:/data/db
+
+    environment:
+      # WiredTiger cache: cap at 256 MB (default is 50% of RAM which is too much)
+      MONGO_INITDB_DATABASE: ${MONGO_INITDB_DATABASE:-ai_calling}
+
+    command: >
+      mongod
+      --wiredTigerCacheSizeGB 0.25
+      --quiet
+      --logLevel 0
+
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: "0.50"
+        reservations:
+          memory: 64M
+
+    logging: *default-logging

@@ -87,11 +87,49 @@ async function addTurn(
       language: language || session.language,
     });
 
-    // Rebuild context from last MAX_CONTEXT_TURNS
-    const recentTurns = session.turns.slice(-MAX_CONTEXT_TURNS);
-    session.context = recentTurns
+    // 1. Layer 1: Immediate Memory (last 2 turns)
+    const recentTurns = session.turns.slice(-2);
+    const immediateMemory = recentTurns
       .map((t) => `${t.role === 'user' ? 'User' : 'Assistant'}: ${t.text}`)
       .join('\n');
+
+    // 2. Layer 2: Working Memory (Slots, Workflow State, Intent)
+    const meta = session.profileMetadata || {};
+    const slots = meta.extractedSlots || {};
+    const workingMemory = [
+      `- Intent: ${intent || session.turns[session.turns.length - 1].intent || 'complaint'}`,
+      `- Slots: Name=${slots.citizenName || 'null'}, Location=${slots.location || 'null'}, Category=${slots.category || 'null'}, Department=${slots.department || 'null'}`,
+      `- State: ${meta.workflowState || 'greeting'}`
+    ].join('\n');
+
+    // 3. Layer 3: Long-Term Summary (Summary of earlier conversation)
+    let longTermSummary = '';
+    if (session.turns.length > 4) {
+      const oldTurns = session.turns.slice(0, -2);
+      let summaryParts = [];
+      if (slots.citizenName) summaryParts.push(`Name confirmed as ${slots.citizenName}`);
+      if (slots.location) summaryParts.push(`Location specified near ${slots.location}`);
+      if (slots.category) summaryParts.push(`Complaint registered under ${slots.category}`);
+      if (slots.description && slots.description !== 'yes' && slots.description !== 'no') {
+        summaryParts.push(`Details described: "${slots.description}"`);
+      }
+      
+      longTermSummary = summaryParts.length > 0 
+        ? summaryParts.join('. ') + '.'
+        : 'Grievance helpline session initialized.';
+    } else {
+      longTermSummary = 'Helpline assistant greeted the caller.';
+    }
+
+    // Combine into unified 3-layer sliding context
+    session.context = [
+      `[Layer 1: Immediate Memory]`,
+      immediateMemory,
+      `\n[Layer 2: Working Memory]`,
+      workingMemory,
+      `\n[Layer 3: Long-Term Summary]`,
+      longTermSummary
+    ].join('\n');
 
     await session.save();
     return session;
@@ -156,11 +194,7 @@ async function getContextString(sessionId) {
   try {
     const session = await getSession(sessionId);
     if (!session) return '';
-
-    const recentTurns = session.turns.slice(-MAX_CONTEXT_TURNS);
-    return recentTurns
-      .map((t) => `${t.role === 'user' ? 'User' : 'Assistant'}: ${t.text}`)
-      .join('\n');
+    return session.context || '';
   } catch (err) {
     logger.error(`[SessionManager] getContextString error: ${err.message}`);
     return '';

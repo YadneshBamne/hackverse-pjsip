@@ -39,7 +39,7 @@ const MapComponent = dynamic(() => import('@/components/MapComponent'), {
   ssr: false,
   loading: () => (
     <div className="h-[350px] w-full rounded-2xl bg-slate-900 border border-slate-805 flex flex-col items-center justify-center text-slate-500 gap-2">
-      <svg className="animate-spin h-5 w-5 text-blue-500" fill="none" viewBox="0 0 24 24">
+      <svg className="animate-spin h-5 w-5 text-slate-500" fill="none" viewBox="0 0 24 24">
         <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
         <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
       </svg>
@@ -344,7 +344,7 @@ export default function DemoModeSimulation() {
     switch(p) {
       case 'emergency': return 'bg-red-500/20 text-red-400 border-red-500/30';
       case 'high': return 'bg-orange-500/20 text-orange-400 border-orange-500/30';
-      case 'medium': return 'bg-blue-500/20 text-blue-400 border-blue-500/30';
+      case 'medium': return 'bg-slate-800/30 text-slate-400 border-slate-800/60';
       default: return 'bg-slate-500/20 text-slate-400 border-slate-500/30';
     }
   };
@@ -395,7 +395,7 @@ export default function DemoModeSimulation() {
             <ArrowLeft className="w-5 h-5" />
           </Link>
           <div>
-            <span className="text-[9px] font-extrabold text-blue-500 uppercase tracking-widest block leading-none">Presentation Playground</span>
+            <span className="text-[9px] font-extrabold text-slate-500 uppercase tracking-widest block leading-none">Presentation Playground</span>
             <h1 className="text-sm font-black text-slate-100 uppercase tracking-tight mt-0.5">Government AI Operations Simulator</h1>
           </div>
         </div>
@@ -406,7 +406,7 @@ export default function DemoModeSimulation() {
             {!isPlaying ? (
               <button
                 onClick={startSimulation}
-                className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-black flex items-center gap-1.5 transition-all active:scale-[0.97] shadow-lg shadow-blue-500/10"
+                className="px-3.5 py-1.5 bg-slate-700 hover:bg-slate-600 text-white rounded-lg text-xs font-black flex items-center gap-1.5 transition-all active:scale-[0.97] shadow-lg shadow-slate-900/15"
               >
                 <Play className="w-3.5 h-3.5 fill-white" />
                 <span>{currentStep === -1 ? 'One-Click Demo' : 'Resume Demo'}</span>
@@ -448,7 +448,7 @@ export default function DemoModeSimulation() {
 
       {/* Main Grid Workspace */}
       <main className="flex-1 overflow-y-auto p-6 grid grid-cols-1 lg:grid-cols-3 gap-6 relative">
-        <div className="absolute inset-0 bg-radial-gradient from-blue-500/3 to-transparent pointer-events-none" />
+        <div className="absolute inset-0 bg-radial-gradient from-slate-950/10 to-transparent pointer-events-none" />
 
         {/* Column 1 & 2: Active Telemetry and GIS Outbreak Mapping (2/3 width) */}
         <div className="lg:col-span-2 space-y-6 flex flex-col">
@@ -464,7 +464,7 @@ export default function DemoModeSimulation() {
             <div className="space-y-4">
               <div className="flex flex-wrap items-center gap-3">
                 <div className="bg-slate-950 px-3 py-1.5 rounded-xl border border-slate-850 flex items-center gap-2">
-                  <User className="w-3.5 h-3.5 text-blue-500" />
+                  <User className="w-3.5 h-3.5 text-slate-500" />
                   <span className="text-xs font-mono font-bold text-slate-200">{slots.contact}</span>
                 </div>
 
@@ -491,11 +491,11 @@ export default function DemoModeSimulation() {
 
                 {/* Citizen Wave */}
                 {speakerActive === 'citizen' && (
-                  <div className="flex items-center gap-0.5 h-6 px-3 bg-blue-500/10 border border-blue-500/25 rounded-xl">
-                    <span className="w-[3px] bg-blue-500 rounded-full animate-wave-1"></span>
-                    <span className="w-[3px] bg-blue-400 rounded-full animate-wave-2"></span>
-                    <span className="w-[3px] bg-blue-500 rounded-full animate-wave-3"></span>
-                    <span className="w-[3px] bg-blue-450 rounded-full animate-wave-4"></span>
+                  <div className="flex items-center gap-0.5 h-6 px-3 bg-slate-600/10 border border-slate-800/30 rounded-xl">
+                    <span className="w-[3px] bg-slate-600 rounded-full animate-wave-1"></span>
+                    <span className="w-[3px] bg-slate-500 rounded-full animate-wave-2"></span>
+                    <span className="w-[3px] bg-slate-600 rounded-full animate-wave-3"></span>
+                    <span className="w-[3px] bg-slate-500 rounded-full animate-wave-4"></span>
                   </div>
                 )}
 
@@ -523,7 +523,7 @@ export default function DemoModeSimulation() {
           <div className="flex-1 bg-slate-900 border border-slate-805 rounded-2xl flex flex-col overflow-hidden min-h-[350px]">
             <div className="grid grid-cols-2 border-b border-slate-800 bg-slate-950/20 text-center font-mono text-[9px] font-black text-slate-500 uppercase tracking-widest py-2 shrink-0">
               <div className="border-r border-slate-800/50 flex items-center justify-center gap-1.5 py-1">
-                <User className="w-3.5 h-3.5 text-blue-500" />
+                <User className="w-3.5 h-3.5 text-slate-500" />
                 <span>Citizen Channel</span>
               </div>
               <div className="flex items-center justify-center gap-1.5 py-1">
@@ -547,9 +547,9 @@ export default function DemoModeSimulation() {
                       {/* Left Column: User */}
                       <div className="w-full">
                         {isUser ? (
-                          <div className={`mr-2 rounded-2xl p-4 shadow-xl relative border bg-blue-600/5 border-blue-500/20 text-slate-200 rounded-tr-none`}>
+                          <div className={`mr-2 rounded-2xl p-4 shadow-xl relative border bg-slate-900/40 border-slate-800/50 text-slate-200 rounded-tr-none`}>
                             <div className="flex items-center justify-between gap-4 mb-2">
-                              <span className="text-[9px] font-black uppercase tracking-wider text-blue-400 font-mono">
+                              <span className="text-[9px] font-black uppercase tracking-wider text-slate-400 font-mono">
                                 Citizen
                               </span>
                               <span className="bg-slate-850 text-slate-400 text-[8px] font-mono px-1.5 py-0.2 rounded border border-slate-800 uppercase">
@@ -593,7 +593,7 @@ export default function DemoModeSimulation() {
           {/* GIS Mapping hot-clusters */}
           <div className="bg-slate-900 border border-slate-805 rounded-2xl p-5 shadow-xl space-y-4">
             <h4 className="text-xs font-black uppercase tracking-widest text-slate-400 flex items-center gap-1.5 font-mono">
-              <Map className="w-3.5 h-3.5 text-blue-500" />
+              <Map className="w-3.5 h-3.5 text-slate-500" />
               <span>Regional Outbreak Cluster Map</span>
             </h4>
             <div className="h-[250px] rounded-xl overflow-hidden border border-slate-800">
@@ -609,7 +609,7 @@ export default function DemoModeSimulation() {
           {/* AI Telemetry details */}
           <div className="bg-slate-900 border border-slate-805 rounded-2xl p-5 shadow-xl space-y-5">
             <h4 className="text-xs font-black uppercase tracking-widest text-slate-300 flex items-center gap-1.5 font-mono border-b border-slate-800 pb-3">
-              <Cpu className="w-4 h-4 text-blue-500" />
+              <Cpu className="w-4 h-4 text-slate-500" />
               <span>AI Telemetry Monitor</span>
             </h4>
 
@@ -621,7 +621,7 @@ export default function DemoModeSimulation() {
                   <span className="text-slate-300 font-bold">{currentStep >= 0 ? SIMULATION_SCRIPT[currentStep].sttMs || 180 : 0}ms</span>
                 </div>
                 <div className="h-1.5 bg-slate-950 rounded-full overflow-hidden">
-                  <div className="h-full bg-blue-500 rounded-full transition-all duration-300" style={{ width: currentStep >= 0 ? '30%' : '0%' }} />
+                  <div className="h-full bg-slate-600 rounded-full transition-all duration-300" style={{ width: currentStep >= 0 ? '30%' : '0%' }} />
                 </div>
               </div>
 
@@ -702,7 +702,7 @@ export default function DemoModeSimulation() {
           {/* Tickets Box */}
           <div className="bg-slate-900 border border-slate-805 rounded-2xl p-5 shadow-xl space-y-4">
             <h4 className="text-xs font-black uppercase tracking-widest text-slate-300 flex items-center gap-1.5 font-mono border-b border-slate-800 pb-3">
-              <TrendingUp className="w-4 h-4 text-blue-500" />
+              <TrendingUp className="w-4 h-4 text-slate-500" />
               <span>Simulated Tickets Grid</span>
             </h4>
 

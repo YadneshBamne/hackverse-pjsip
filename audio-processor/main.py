@@ -33,11 +33,68 @@ from typing import Optional
 
 import httpx
 import numpy as np
-import webrtcvad
+# webrtcvad-wheels installs the C extension as 'webrtcvad_wheels'
+# but exposes the same Vad() API. Try both names with a numpy fallback.
+try:
+    import webrtcvad_wheels as webrtcvad  # webrtcvad-wheels package (preferred)
+    _VAD_AVAILABLE = True
+except ImportError:
+    try:
+        import webrtcvad  # legacy webrtcvad package
+        _VAD_AVAILABLE = True
+    except ImportError:
+        try:
+            # webrtcvad-wheels installs the C extension as _webrtcvad.
+            # If the Python wrapper (webrtcvad.py) was removed, use _webrtcvad directly.
+            import _webrtcvad as _raw_vad
+            class _WebrtcvadCompat:
+                """Thin compatibility wrapper around the raw _webrtcvad C extension."""
+                class Vad:
+                    def __init__(self, mode: int = 3):
+                        self._vad = _raw_vad.create()
+                        _raw_vad.init(self._vad)
+                        _raw_vad.set_mode(self._vad, mode)
+                    def is_speech(self, frame_bytes: bytes, sample_rate: int) -> bool:
+                        try:
+                            # _raw_vad.process takes: vad, sample_rate, frame_bytes, sample_count
+                            sample_count = int(len(frame_bytes) / 2)
+                            return bool(_raw_vad.process(self._vad, sample_rate, frame_bytes, sample_count))
+                        except Exception:
+                            return False
+            webrtcvad = _WebrtcvadCompat  # type: ignore
+            _VAD_AVAILABLE = True
+            import logging as _logging
+            _logging.getLogger("audio-processor").info(
+                "webrtcvad: using _webrtcvad C extension directly (webrtcvad.py wrapper was absent)."
+            )
+        except (ImportError, Exception):
+            # Absolute fallback: energy-based VAD
+            class _DummyVadModule:
+                class Vad:
+                    def __init__(self, mode: int = 3):
+                        self.mode = mode
+                    def is_speech(self, frame_bytes: bytes, sample_rate: int) -> bool:
+                        """Fallback energy-based VAD (RMS thresholding)."""
+                        try:
+                            samples = np.frombuffer(frame_bytes, dtype='<i2')
+                            if len(samples) == 0:
+                                return False
+                            rms = float(np.sqrt(np.mean(samples.astype(np.float32) ** 2)))
+                            return rms > 120.0
+                        except Exception:
+                            return False
+            webrtcvad = _DummyVadModule  # type: ignore
+            _VAD_AVAILABLE = False
+            import logging as _logging
+            _logging.getLogger("audio-processor").warning(
+                "webrtcvad not available — using energy-based VAD fallback."
+            )
+
 import uvicorn
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
+
 
 # ---------------------------------------------------------------------------
 # Logging
@@ -73,7 +130,7 @@ VAD_FRAME_SAMPLES = (SAMPLE_RATE_IN * VAD_FRAME_MS) // 1000  # 240 samples
 VAD_FRAME_BYTES = VAD_FRAME_SAMPLES * 2                       # 480 bytes (int16)
 
 # Silence threshold: 1000 ms → how many consecutive silent frames mark EOU
-SILENCE_THRESHOLD_MS = int(os.environ.get("SILENCE_THRESHOLD_MS", "1000"))
+SILENCE_THRESHOLD_MS = int(os.environ.get("SILENCE_THRESHOLD_MS", "600"))
 SILENCE_FRAMES_NEEDED = SILENCE_THRESHOLD_MS // VAD_FRAME_MS  # e.g. 33 frames for 1000ms
 
 # Safety ceiling: discard any utterance longer than 30 seconds to avoid OOM
@@ -84,47 +141,193 @@ MAX_UTTERANCE_BYTES = SAMPLE_RATE_IN * MAX_UTTERANCE_SECONDS * 2  # int16
 UDP_RECV_BUFFER = 4096
 
 # Minimum meaningful transcript (skip pure punctuation / whitespace)
+
 _PUNCTUATION_ONLY = re.compile(r"^[\s\W]+$")
 
-
 # ---------------------------------------------------------------------------
-# Whisper model — loaded once at startup
+# Whisper Adaptive Model Selection & Resource Monitoring
 # ---------------------------------------------------------------------------
-_whisper_model = None
-_whisper_device: str = "unknown"
-_whisper_compute_type: str = "unknown"
+def get_gpu_metrics():
+    import subprocess
+    try:
+        cmd = "nvidia-smi --query-gpu=memory.total,memory.free,utilization.gpu --format=csv,noheader,nounits"
+        res = subprocess.check_output(cmd, shell=True, text=True)
+        parts = res.strip().split(",")
+        total = float(parts[0])
+        free = float(parts[1])
+        util = float(parts[2])
+        return {"total_vram": total, "free_vram": free, "gpu_util": util}
+    except Exception:
+        return None
 
+class WhisperModelManager:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.models = {}
+        self.current_tier = "small"
+        self.current_device = "cpu"
+        self.current_compute_type = "int8"
+        self.beam_size = 5
+        self.monitoring_thread = None
+        self.stop_monitoring = threading.Event()
+
+    def init_models(self):
+        from faster_whisper import WhisperModel
+        # Use 'tiny' on CPU (4x faster than 'small', ~1-2s per utterance vs 8s)
+        # Use 'small' on CUDA if available for better accuracy
+        has_cuda = False
+        try:
+            log.info("WhisperManager: Attempting to load 'small' on CUDA (int8_float16)...")
+            self.models["small_cuda"] = WhisperModel(
+                "small",
+                device="cuda",
+                compute_type="int8_float16",
+                cpu_threads=4,
+                num_workers=1
+            )
+            self.current_device = "cuda"
+            self.current_compute_type = "int8_float16"
+            self.current_tier = "small"
+            has_cuda = True
+            log.info("WhisperManager: Loaded 'small' on CUDA successfully.")
+        except Exception as cuda_err:
+            log.warning("WhisperManager: CUDA unavailable for 'small' (%s). Falling back to CPU tiny.", cuda_err)
+            log.info("WhisperManager: Loading 'tiny' on CPU (int8) for fast inference...")
+            self.models["small_cpu"] = WhisperModel(
+                "tiny",
+                device="cpu",
+                compute_type="int8",
+                cpu_threads=4,
+                num_workers=2
+            )
+            self.current_device = "cpu"
+            self.current_compute_type = "int8"
+            self.current_tier = "small"
+
+        if has_cuda:
+            # Check if VRAM allows preloading medium
+            try:
+                gpu_info = get_gpu_metrics()
+                if gpu_info and gpu_info["free_vram"] > 1800:
+                    log.info("WhisperManager: VRAM is sufficient (%r MB free). Loading 'medium' on CUDA...", gpu_info["free_vram"])
+                    self.models["medium_cuda"] = WhisperModel(
+                        "medium",
+                        device="cuda",
+                        compute_type="int8_float16",
+                        cpu_threads=4,
+                        num_workers=1
+                    )
+                    self.current_tier = "medium"
+                    log.info("WhisperManager: Loaded 'medium' on CUDA successfully.")
+                else:
+                    log.info("WhisperManager: Insufficient VRAM to preload 'medium'.")
+            except Exception as e:
+                log.warning("WhisperManager: Failed to load 'medium' on CUDA: %s", e)
+
+        # Start background resource monitoring
+        self.monitoring_thread = threading.Thread(target=self._monitor_loop, daemon=True)
+        self.monitoring_thread.start()
+
+    def get_model_and_params(self):
+        with self.lock:
+            tier = self.current_tier
+            device = self.current_device
+            beam = self.beam_size
+            key = f"{tier}_{device}"
+            
+            if key not in self.models:
+                # Fallback mapping
+                if "small_cuda" in self.models:
+                    return self.models["small_cuda"], 5
+                elif "small_cpu" in self.models:
+                    return self.models["small_cpu"], 3
+                # Emergency dynamic load
+                from faster_whisper import WhisperModel
+                log.warning("WhisperManager: Requested model %s not cached! Loading CPU small...", key)
+                self.models["small_cpu"] = WhisperModel(
+                    "small",
+                    device="cpu",
+                    compute_type="int8",
+                    cpu_threads=4,
+                    num_workers=1
+                )
+                self.current_device = "cpu"
+                self.current_compute_type = "int8"
+                return self.models["small_cpu"], 3
+
+            return self.models[key], beam
+
+    def _monitor_loop(self):
+        import psutil
+        log.info("WhisperManager: Resource monitoring loop started.")
+        while not self.stop_monitoring.is_set():
+            try:
+                time.sleep(5)
+                active_calls = len(registry._sessions)
+                cpu_load = psutil.cpu_percent()
+                gpu_info = get_gpu_metrics()
+
+                with self.lock:
+                    # CPU regulation
+                    if cpu_load > 85:
+                        if self.current_device == "cpu":
+                            self.beam_size = 1
+                            log.warning("WhisperManager: High CPU load (%s%%). Reducing beam_size to 1.", cpu_load)
+                    else:
+                        if self.current_device == "cpu":
+                            self.beam_size = 3
+                        else:
+                            self.beam_size = 5
+
+                    # GPU regulation
+                    if not gpu_info:
+                        self.current_device = "cpu"
+                        self.current_tier = "small"
+                        self.current_compute_type = "int8"
+                        continue
+
+                    free_vram = gpu_info["free_vram"]
+                    gpu_util = gpu_info["gpu_util"]
+
+                    if active_calls > 1 or gpu_util > 80 or free_vram < 1200:
+                        # Downgrade to small on CUDA to avoid OOM
+                        if self.current_tier != "small" or self.current_device != "cuda":
+                            self.current_tier = "small"
+                            self.current_device = "cuda"
+                            self.current_compute_type = "int8_float16"
+                            log.info("WhisperManager: Dynamic Downgrade to 'small' CUDA (Calls: %s, GPU: %s%%, VRAM: %sMB free)", active_calls, gpu_util, free_vram)
+                    else:
+                        # Upgrade or maintain medium on CUDA
+                        if self.current_tier != "medium" and free_vram >= 1800:
+                            if "medium_cuda" not in self.models:
+                                from faster_whisper import WhisperModel
+                                log.info("WhisperManager: Loading 'medium' on CUDA dynamically...")
+                                try:
+                                    self.models["medium_cuda"] = WhisperModel(
+                                        "medium",
+                                        device="cuda",
+                                        compute_type="int8_float16",
+                                        cpu_threads=4,
+                                        num_workers=1
+                                    )
+                                    self.current_tier = "medium"
+                                    self.current_device = "cuda"
+                                    self.current_compute_type = "int8_float16"
+                                    log.info("WhisperManager: Dynamic Upgrade to 'medium' CUDA (VRAM: %sMB free)", free_vram)
+                                except Exception as e:
+                                    log.error("WhisperManager: Dynamic load of 'medium' failed: %s", e)
+                            else:
+                                self.current_tier = "medium"
+                                self.current_device = "cuda"
+                                self.current_compute_type = "int8_float16"
+                                log.info("WhisperManager: Dynamic Upgrade to 'medium' CUDA (VRAM: %sMB free)", free_vram)
+            except Exception as e:
+                log.error("WhisperManager: Error in monitor loop: %s", e)
+
+_model_manager = WhisperModelManager()
 
 def _load_whisper() -> None:
-    """Load Faster-Whisper once at startup; prefer CUDA, fall back to CPU."""
-    global _whisper_model, _whisper_device, _whisper_compute_type
-
-    from faster_whisper import WhisperModel  # imported here so startup errors are clear
-
-    model_name = os.environ.get("WHISPER_MODEL", "base")
-
-    try:
-        log.info("Loading Whisper model %r on CUDA (int8_float16) …", model_name)
-        _whisper_model = WhisperModel(
-            model_name,
-            device="cuda",
-            compute_type="int8_float16",
-        )
-        _whisper_device = "cuda"
-        _whisper_compute_type = "int8_float16"
-        log.info("Whisper model loaded on CUDA successfully.")
-    except Exception as cuda_err:
-        log.warning("CUDA unavailable (%s). Falling back to CPU.", cuda_err)
-        log.info("Loading Whisper model %r on CPU (int8) …", model_name)
-        _whisper_model = WhisperModel(
-            model_name,
-            device="cpu",
-            compute_type="int8",
-        )
-        _whisper_device = "cpu"
-        _whisper_compute_type = "int8"
-        log.info("Whisper model loaded on CPU (int8) successfully.")
-
+    _model_manager.init_models()
 
 # ---------------------------------------------------------------------------
 # Session registry
@@ -149,6 +352,8 @@ class AudioSession:
     utterances_processed: int = 0
     started_at: float = field(default_factory=time.time)
     last_error: Optional[str] = None
+    current_silence_threshold_ms: int = SILENCE_THRESHOLD_MS
+    is_transcribing_partial: bool = False
 
 
 class SessionRegistry:
@@ -249,30 +454,26 @@ def _strip_rtp_header(data: bytes) -> bytes:
 
 def _pcm_bytes_to_float32_16k(pcm_bytes: bytes) -> np.ndarray:
     """
-    Convert raw slin16 (8 kHz, int16 LE) bytes to float32 at 16 kHz.
+    Convert raw big-endian slin16 (8 kHz, int16 BE) bytes to float32 at 16 kHz.
 
     Steps:
-      1. Interpret bytes as int16 little-endian samples.
+      1. Interpret bytes as int16 big-endian samples and swap to host byte order.
       2. Normalise to [-1.0, 1.0] by dividing by 32768.
-      3. Upsample 8 kHz → 16 kHz by repeating each sample twice (nearest
-         neighbour, sufficient quality for speech at 8 kHz source).
+      3. Upsample 8 kHz → 16 kHz by repeating each sample twice.
     """
-    samples_8k = np.frombuffer(pcm_bytes, dtype=np.int16).astype(np.float32) / 32768.0
-    # np.repeat([a, b, c], 2) → [a, a, b, b, c, c]
+    samples_8k = np.frombuffer(pcm_bytes, dtype='>i2').astype(np.float32) / 32768.0
     samples_16k = np.repeat(samples_8k, 2)
     return samples_16k
-
-
 def _transcribe(audio_float32_16k: np.ndarray) -> tuple[str, str]:
     """
     Run Faster-Whisper on a float32 16 kHz numpy array.
-
-    Returns (transcript_text, detected_language).
+    Using dynamic selection from WhisperModelManager.
     """
-    segments, info = _whisper_model.transcribe(
+    model, beam = _model_manager.get_model_and_params()
+    segments, info = model.transcribe(
         audio_float32_16k,
         language=None,          # auto-detect (multilingual)
-        beam_size=5,
+        beam_size=beam,
         vad_filter=False,       # we already handle VAD ourselves
         word_timestamps=False,
     )
@@ -290,14 +491,15 @@ def _post_transcript(
     session_id: str,
     transcript: str,
     language: str,
-    asr_latency_ms: int = 0
+    asr_latency_ms: int = 0,
+    is_final: bool = True
 ) -> None:
     """POST the transcript to the conversation engine (fire-and-forget)."""
     payload = {
         "sessionId": session_id,
         "transcript": transcript,
         "language": language,
-        "isFinal": True,
+        "isFinal": is_final,
         "asrLatencyMs": asr_latency_ms
     }
     try:
@@ -308,8 +510,9 @@ def _post_transcript(
         )
         resp.raise_for_status()
         log.info(
-            "[%s] Transcript posted (lang=%s, len=%d chars, status=%d)",
+            "[%s] Transcript posted (isFinal=%s, lang=%s, len=%d chars, status=%d)",
             session_id,
+            is_final,
             language,
             len(transcript),
             resp.status_code,
@@ -318,15 +521,18 @@ def _post_transcript(
         log.error("[%s] Failed to POST transcript: %s", session_id, exc)
 
 
-def _process_utterance_async(speech_bytes: bytes, session_id: str) -> None:
+def _process_utterance_async(speech_bytes: bytes, session: AudioSession) -> None:
     """
     Worker function to process, transcribe, and post the utterance in a separate thread.
     This prevents the main UDP listener thread from blocking on Whisper inference.
     """
+    session_id = session.session_id
     try:
+        _log_latency_event(session_id, 'STT_START')
         start_asr = time.time()
         audio_f32 = _pcm_bytes_to_float32_16k(speech_bytes)
         transcript, language = _transcribe(audio_f32)
+        _log_latency_event(session_id, 'STT_END', {'transcript': transcript, 'language': language})
         asr_latency_ms = int((time.time() - start_asr) * 1000)
         
         # Skip empty / punctuation-only transcripts (noise bursts)
@@ -338,12 +544,51 @@ def _process_utterance_async(speech_bytes: bytes, session_id: str) -> None:
                 transcript[:120],
                 asr_latency_ms,
             )
-            _post_transcript(session_id, transcript, language, asr_latency_ms)
+            _post_transcript(session_id, transcript, language, asr_latency_ms, is_final=True)
             registry.increment_utterances(session_id)
         else:
             log.debug("[%s] Discarding empty/noise transcript.", session_id)
     except Exception as exc:
         log.error("[%s] Async transcription error: %s", session_id, exc)
+    finally:
+        session.current_silence_threshold_ms = SILENCE_THRESHOLD_MS
+
+
+def _process_partial_async(speech_bytes: bytes, session: AudioSession) -> None:
+    """
+    Worker function to process, transcribe, and post partial utterance transcripts.
+    This runs in a background thread to prevent blocking the UDP listener.
+    """
+    try:
+        audio_f32 = _pcm_bytes_to_float32_16k(speech_bytes)
+        transcript, language = _transcribe(audio_f32)
+        
+        if transcript and not _PUNCTUATION_ONLY.match(transcript):
+            _post_transcript(session.session_id, transcript, language, is_final=False)
+            
+            clean_text = transcript.strip()
+            continuation_words = {'and', 'or', 'but', 'because', 'like', 'uh', 'um', 'ah', 'की', 'आणि', 'तर', 'पण', 'अणि', 'या'}
+            words = clean_text.lower().split()
+            last_word = words[-1] if words else ''
+            
+            is_complete = False
+            if clean_text[-1] in {'.', '?', '!', '।', '?'}:
+                is_complete = True
+            elif last_word not in continuation_words and len(words) >= 4:
+                is_complete = True
+                
+            if is_complete:
+                session.current_silence_threshold_ms = 300
+                log.info("[%s] Partial ASR complete: %r. Lowering silence threshold to 300ms", session.session_id, clean_text)
+            else:
+                session.current_silence_threshold_ms = 800
+                log.debug("[%s] Partial ASR incomplete: %r. Silence threshold kept at 800ms", session.session_id, clean_text)
+        else:
+            session.current_silence_threshold_ms = SILENCE_THRESHOLD_MS
+    except Exception as exc:
+        log.error("[%s] Partial transcription error: %s", session.session_id, exc)
+    finally:
+        session.is_transcribing_partial = False
 
 
 def _trigger_interruption(channel_id: str, session_id: str) -> None:
@@ -362,6 +607,26 @@ def _trigger_interruption(channel_id: str, session_id: str) -> None:
 
     # Spawn thread to avoid blocking the main UDP audio loop
     threading.Thread(target=_call, name=f"interrupt-{session_id}", daemon=True).start()
+
+
+def _log_latency_event(session_id: str, event_name: str, metadata: dict = None) -> None:
+    """Send a fire-and-forget latency profiling event to the conversation engine."""
+    def _post():
+        try:
+            ce_url = os.environ.get("CONVERSATION_ENGINE_URL", "http://conversation-engine:4000")
+            httpx.post(
+                f"{ce_url}/api/v1/monitor/latency/event",
+                json={
+                    "sessionId": session_id,
+                    "eventName": event_name,
+                    "metadata": metadata or {}
+                },
+                timeout=2.0
+            )
+        except Exception as exc:
+            log.debug("[%s] Failed to log latency event %s: %s", session_id, event_name, exc)
+
+    threading.Thread(target=_post, name=f"latency-{session_id}-{event_name}", daemon=True).start()
 
 
 def _udp_listener(session: AudioSession) -> None:
@@ -397,12 +662,13 @@ def _udp_listener(session: AudioSession) -> None:
     log.info("[%s] Listening for RTP on UDP:%d", session_id, port)
 
     # Per-utterance state
-    speech_buffer = bytearray()    # raw int16 PCM bytes of current utterance
+    speech_buffer = bytearray()    # raw big-endian int16 PCM bytes of current utterance
     vad_leftover = bytearray()     # partial VAD frame accumulator
     speech_detected = False        # have we seen speech in this utterance?
     silent_frame_count = 0         # consecutive silent VAD frames
     speech_frame_count = 0         # consecutive speech VAD frames
     interruption_sent = False      # did we send a cancel request for this turn?
+    last_partial_bytes = 0
 
     try:
         while not session.stop_event.is_set():
@@ -422,14 +688,11 @@ def _udp_listener(session: AudioSession) -> None:
             if not pcm_chunk_raw:
                 continue
 
-            # Asterisk ExternalMedia sends PCM in big-endian (network byte order).
-            # Convert big-endian to little-endian for WebRTC VAD and Whisper.
             try:
                 if len(pcm_chunk_raw) % 2 != 0:
                     pcm_chunk_raw = pcm_chunk_raw[:-1]
-                pcm_chunk = np.frombuffer(pcm_chunk_raw, dtype='>i2').astype('<i2').tobytes()
             except Exception as e:
-                log.error("[%s] Failed to byte-swap PCM: %s", session_id, e)
+                log.error("[%s] Failed to process PCM chunk: %s", session_id, e)
                 continue
 
             # Safety: discard if utterance buffer is already at the ceiling
@@ -441,25 +704,29 @@ def _udp_listener(session: AudioSession) -> None:
                 )
                 # Treat as end-of-utterance
                 speech_detected = True
-                silent_frame_count = SILENCE_FRAMES_NEEDED  # trigger below
+                session.current_silence_threshold_ms = 0  # Force immediate flush
 
-            # --- Accumulate into speech buffer ---
-            speech_buffer.extend(pcm_chunk)
-            vad_leftover.extend(pcm_chunk)
+            # --- Accumulate into speech buffer (accumulate raw big-endian) ---
+            speech_buffer.extend(pcm_chunk_raw)
+            vad_leftover.extend(pcm_chunk_raw)
 
             # --- Process complete VAD frames from leftover ---
             while len(vad_leftover) >= VAD_FRAME_BYTES:
-                frame = bytes(vad_leftover[:VAD_FRAME_BYTES])
+                frame_be = bytes(vad_leftover[:VAD_FRAME_BYTES])
                 vad_leftover = vad_leftover[VAD_FRAME_BYTES:]
 
                 try:
-                    is_speech = vad.is_speech(frame, SAMPLE_RATE_IN)
+                    # Swapping ONLY the 30ms VAD frame to little-endian for webrtcvad
+                    frame_le = np.frombuffer(frame_be, dtype='>i2').astype('<i2').tobytes()
+                    is_speech = vad.is_speech(frame_le, SAMPLE_RATE_IN)
                 except Exception:
                     # Malformed frame — treat as silence
                     is_speech = False
 
                 if is_speech:
-                    speech_detected = True
+                    if not speech_detected:
+                        speech_detected = True
+                        _log_latency_event(session_id, 'SPEECH_START')
                     silent_frame_count = 0
                     speech_frame_count += 1
                     if speech_frame_count >= 3 and not interruption_sent:
@@ -469,18 +736,36 @@ def _udp_listener(session: AudioSession) -> None:
                     speech_frame_count = 0
                     silent_frame_count += 1
 
+            # --- Trigger partial transcription (streaming speech pipeline) ---
+            # Trigger ASR every 12800 bytes (~800ms of audio) of active speech
+            if speech_detected and not session.is_transcribing_partial:
+                current_speech_len = len(speech_buffer)
+                if current_speech_len - last_partial_bytes >= 12800:
+                    session.is_transcribing_partial = True
+                    last_partial_bytes = current_speech_len
+                    # Spawn partial transcription thread
+                    t_partial = threading.Thread(
+                        target=_process_partial_async,
+                        args=(bytes(speech_buffer), session),
+                        name=f"transcribe-partial-{session_id}",
+                        daemon=True
+                    )
+                    t_partial.start()
+
             # --- End-of-utterance check ---
-            if speech_detected and silent_frame_count >= SILENCE_FRAMES_NEEDED:
+            frames_needed = session.current_silence_threshold_ms // VAD_FRAME_MS
+            if speech_detected and silent_frame_count >= frames_needed:
+                _log_latency_event(session_id, 'SPEECH_END')
                 log.info(
-                    "[%s] End-of-utterance detected (%d bytes PCM @ 8 kHz). Spawning transcription thread.",
+                    "[%s] End-of-utterance detected (%d bytes BE PCM). Spawning final transcription thread.",
                     session_id,
                     len(speech_buffer),
                 )
 
-                # Spawn a separate thread to process transcription
+                # Spawn a separate thread to process final transcription
                 t_transcribe = threading.Thread(
                     target=_process_utterance_async,
-                    args=(bytes(speech_buffer), session_id),
+                    args=(bytes(speech_buffer), session),
                     name=f"transcribe-{session_id}-{session.utterances_processed}",
                     daemon=True
                 )
@@ -493,6 +778,7 @@ def _udp_listener(session: AudioSession) -> None:
                 silent_frame_count = 0
                 speech_frame_count = 0
                 interruption_sent = False
+                last_partial_bytes = 0
 
     finally:
         sock.close()
@@ -512,17 +798,18 @@ app = FastAPI(
     ),
     version="1.0.0",
 )
-
-
 @app.on_event("startup")
 def on_startup() -> None:
     """Load the Whisper model before the server starts accepting requests."""
     log.info("Audio Processor starting up …")
     _load_whisper()
+    with _model_manager.lock:
+        tier = _model_manager.current_tier
+        device = _model_manager.current_device
     log.info(
         "Startup complete. Whisper ready on %s (%s). Available ports: %s",
-        _whisper_device,
-        _whisper_compute_type,
+        device,
+        tier,
         registry.available_ports(),
     )
 
@@ -548,13 +835,19 @@ class StopSessionRequest(BaseModel):
 @app.get("/health")
 def health() -> JSONResponse:
     """Health check: returns service status and Whisper model info."""
+    with _model_manager.lock:
+        tier = _model_manager.current_tier
+        device = _model_manager.current_device
+        ct = _model_manager.current_compute_type
+        loaded = len(_model_manager.models) > 0
     return JSONResponse({
         "status": "healthy",
         "whisper": {
-            "model": os.environ.get("WHISPER_MODEL", "base"),
-            "device": _whisper_device,
-            "computeType": _whisper_compute_type,
-            "loaded": _whisper_model is not None,
+            "model": tier,
+            "device": device,
+            "computeType": ct,
+            "loaded": loaded,
+            "beamSize": _model_manager.beam_size
         },
         "ports": {
             "pool": UDP_PORT_POOL,

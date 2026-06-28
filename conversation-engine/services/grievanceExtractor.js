@@ -22,7 +22,7 @@ const clusteringEngine = require('./clusteringEngine');
 
 const OLLAMA_URL = 'http://llm:11434';
 const MODEL = process.env.OLLAMA_MODEL || 'qwen2.5:0.5b';
-const EXTRACTION_TIMEOUT_MS = 15000; // Grievance extraction can be slower
+const EXTRACTION_TIMEOUT_MS = 60000; // Grievance extraction can be slower
 
 const VALID_CATEGORIES = [
   'road', 'water', 'electricity', 'sanitation', 'healthcare', 'education',

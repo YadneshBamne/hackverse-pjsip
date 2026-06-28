@@ -40,3 +40,4 @@ dist/
 build/
 
 .env
+.wsl-swap.vhdx

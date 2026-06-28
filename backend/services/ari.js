@@ -58,6 +58,19 @@ const activeSessions = new Map();
 const AUDIO_PROCESSOR_URL     = process.env.AUDIO_PROCESSOR_URL     || 'http://audio-processor:5555';
 const CONVERSATION_ENGINE_URL = process.env.CONVERSATION_ENGINE_URL || 'http://conversation-engine:4000';
 
+async function logLatencyEvent(sessionId, channelId, eventName, metadata = {}) {
+  try {
+    await axios.post(`${CONVERSATION_ENGINE_URL}/api/v1/monitor/latency/event`, {
+      sessionId,
+      channelId,
+      eventName,
+      metadata
+    }, { timeout: 2000 });
+  } catch (err) {
+    logger.debug(`[LatencyProfiler] Failed to log event ${eventName}: ${err.message}`);
+  }
+}
+
 // ============================================================
 // connectARI() — Connect to Asterisk REST Interface (ARI)
 // ============================================================
@@ -97,6 +110,7 @@ function connectARI() {
     // ── Register Stasis Event Listeners ──────────────────
     client.on('StasisStart', handleStasisStart.bind(null, client));
     client.on('StasisEnd',   handleStasisEnd.bind(null, client));
+    client.on('PlaybackFinished', handlePlaybackFinished);
 
     // Handle WebSocket drops → reconnect
     client.on('WebSocketDisconnect', () => {
@@ -140,6 +154,8 @@ async function handleStasisStart(client, event, channel) {
   const channelId = channel.id;
   const sessionId = crypto.randomUUID(); // Node.js built-in (v14.17+)
 
+  logLatencyEvent(sessionId, channelId, 'SIP_INVITE');
+
   logger.info('📞 ARI StasisStart: Inbound AI call session', {
     channelId,
     callerId,
@@ -153,12 +169,16 @@ async function handleStasisStart(client, event, channel) {
     callerId,
     bridgeId:               null,
     externalMediaChannelId: null,
-    setupComplete:          false
+    setupComplete:          false,
+    playbackQueue:          [],
+    activePlaybackId:       null
   });
 
   // ── Step 1: Answer the caller channel ──────────────────
   try {
     await channel.answer();
+    logLatencyEvent(sessionId, channelId, 'SIP_ANSWER');
+    logLatencyEvent(sessionId, channelId, 'ARI_START');
     logger.info('✅ ARI: Channel answered', { channelId, sessionId });
   } catch (answerErr) {
     logger.error('❌ ARI: Failed to answer channel', {
@@ -206,6 +226,7 @@ async function handleStasisStart(client, event, channel) {
       transport:     'udp',
       direction:     'both'        // bidirectional: STT in, TTS out
     });
+    logLatencyEvent(sessionId, channelId, 'EXTERNAL_MEDIA_READY');
     logger.info('✅ ARI: ExternalMedia channel created', {
       sessionId,
       externalMediaChannelId: externalMediaChannel.id
@@ -396,6 +417,21 @@ async function playResponseOnChannel(channelId, wavPath) {
     throw new Error('ARI client not connected');
   }
 
+  const session = activeSessions.get(channelId);
+  if (!session) {
+    throw new Error(`Session not found for channel: ${channelId}`);
+  }
+
+  // If a playback is already active on this channel, queue it (streaming/sequence playback)
+  if (session.activePlaybackId) {
+    if (!session.playbackQueue) {
+      session.playbackQueue = [];
+    }
+    session.playbackQueue.push(wavPath);
+    logger.info('📋 ARI: Playback queued (another playback is active)', { channelId, wavPath });
+    return;
+  }
+
   // Extract filename without extension: '/data/responses/uuid_1.wav' → 'uuid_1'
   const filename = path.basename(wavPath, path.extname(wavPath));
   const soundUri = `sound:responses/${filename}`;
@@ -411,15 +447,14 @@ async function playResponseOnChannel(channelId, wavPath) {
         logger.error('❌ ARI: Playback failed', { channelId, filename, error: playErr.message });
         return reject(playErr);
       }
+      logLatencyEvent(session.sessionId, channelId, 'PLAYBACK_START', { filename });
       logger.info('▶️  ARI: Playback started', {
         channelId,
         filename,
         playbackId: playback ? playback.id : 'n/a'
       });
 
-      // Track the active playback ID for barge-in cancellation
-      const session = activeSessions.get(channelId);
-      if (session && playback) {
+      if (playback) {
         session.activePlaybackId = playback.id;
       }
 
@@ -437,7 +472,17 @@ async function playResponseOnChannel(channelId, wavPath) {
  */
 async function cancelResponseOnChannel(channelId) {
   const session = activeSessions.get(channelId);
-  if (!session || !session.activePlaybackId) {
+  if (!session) {
+    logger.debug('⏹️  ARI: No session found to cancel playback', { channelId });
+    return;
+  }
+
+  // Clear playback queue
+  if (session.playbackQueue) {
+    session.playbackQueue = [];
+  }
+
+  if (!session.activePlaybackId) {
     logger.debug('⏹️  ARI: No active playback to cancel', { channelId });
     return;
   }
@@ -458,6 +503,42 @@ async function cancelResponseOnChannel(channelId) {
     logger.debug('⚠️  ARI: Playback cancellation request skipped (likely already stopped)', {
       channelId, playbackId, error: err.message
     });
+  }
+}
+
+/**
+ * PlaybackFinished event handler — plays the next queued WAV file if any.
+ */
+async function handlePlaybackFinished(event, playback) {
+  const playbackId = playback.id;
+  logger.info('⏹️  ARI: Playback finished event', { playbackId });
+
+  // Find the session that owns this playback
+  let foundChannelId = null;
+  let session = null;
+  for (const [chanId, sess] of activeSessions.entries()) {
+    if (sess.activePlaybackId === playbackId) {
+      foundChannelId = chanId;
+      session = sess;
+      break;
+    }
+  }
+
+  if (!session) return;
+
+  logLatencyEvent(session.sessionId, foundChannelId, 'PLAYBACK_END', { playbackId });
+  session.activePlaybackId = null;
+
+  if (session.playbackQueue && session.playbackQueue.length > 0) {
+    const nextWav = session.playbackQueue.shift();
+    logger.info('▶️  ARI: Playing next queued WAV', { channelId: foundChannelId, wavPath: nextWav });
+    try {
+      await playResponseOnChannel(foundChannelId, nextWav);
+    } catch (playErr) {
+      logger.error('❌ ARI: Failed to play next queued WAV', { channelId: foundChannelId, error: playErr.message });
+      // Call self to process remainder of queue if this one failed
+      handlePlaybackFinished(event, playback);
+    }
   }
 }
 

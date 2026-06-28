@@ -128,7 +128,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     return (
       <div className="min-h-screen bg-slate-950 flex items-center justify-center text-slate-400">
         <div className="flex flex-col items-center gap-4">
-          <svg className="animate-spin h-8 w-8 text-blue-500" fill="none" viewBox="0 0 24 24">
+          <svg className="animate-spin h-8 w-8 text-slate-400" fill="none" viewBox="0 0 24 24">
             <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
             <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
           </svg>
@@ -163,7 +163,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     switch(p) {
       case 'emergency': return 'bg-red-500/20 text-red-400 border-red-500/30';
       case 'high': return 'bg-orange-500/20 text-orange-400 border-orange-500/30';
-      case 'medium': return 'bg-blue-500/20 text-blue-400 border-blue-500/30';
+      case 'medium': return 'bg-slate-700/20 text-slate-350 border-slate-700/30';
       default: return 'bg-slate-500/20 text-slate-400 border-slate-500/30';
     }
   };
@@ -171,7 +171,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const getNotificationIcon = (cat: string) => {
     switch(cat) {
       case 'HUMAN_ESCALATION': return <ShieldAlert className="w-4 h-4 text-red-400" />;
-      case 'NEW_COMPLAINT': return <Ticket className="w-4 h-4 text-blue-400" />;
+      case 'NEW_COMPLAINT': return <Ticket className="w-4 h-4 text-slate-350" />;
       case 'SLA_BREACH': return <Clock className="w-4 h-4 text-orange-400" />;
       default: return <Bell className="w-4 h-4 text-slate-400" />;
     }
@@ -188,14 +188,14 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
       <CommandPalette />
 
       {/* Left Sidebar Navigation */}
-      <aside className="w-64 bg-slate-900 border-r border-slate-800 flex flex-col shrink-0">
+      <aside className="w-64 clay-sidebar flex flex-col shrink-0">
         <div className="p-6 border-b border-slate-800 flex items-center gap-3">
-          <div className="bg-blue-600/20 p-2.5 rounded-xl border border-blue-500/20 text-blue-400">
+          <div className="bg-slate-800/40 p-2.5 rounded-xl border border-slate-700/30 text-slate-350">
             <ShieldAlert className="w-6 h-6 animate-pulse" />
           </div>
           <div>
             <h2 className="text-sm font-black tracking-wider uppercase text-slate-100">Ops Console</h2>
-            <span className="text-[9px] text-blue-500 font-extrabold uppercase tracking-widest block">GOVT COMMAND</span>
+            <span className="text-[9px] text-slate-400 font-extrabold uppercase tracking-widest block">GOVT COMMAND</span>
           </div>
         </div>
 
@@ -211,7 +211,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                   href={item.path}
                   className={`flex items-center gap-3 px-4 py-3 rounded-xl text-xs font-bold transition-all group ${
                     isActive 
-                      ? 'bg-blue-600 text-white shadow-lg shadow-blue-500/10' 
+                      ? 'bg-slate-850 text-slate-100 shadow-lg shadow-slate-950/40 border border-slate-700/30' 
                       : 'text-slate-400 hover:bg-slate-800/50 hover:text-slate-200'
                   }`}
                 >
@@ -243,12 +243,12 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         {/* User Card */}
         <div className="p-4 border-t border-slate-800 bg-slate-950/40">
           <div className="flex items-center gap-3 p-2.5 rounded-xl bg-slate-900/60 border border-slate-800/80 mb-3">
-            <div className="w-8 h-8 rounded-lg bg-blue-600/10 border border-blue-500/30 text-blue-400 flex items-center justify-center text-xs font-bold">
+            <div className="w-8 h-8 rounded-lg bg-slate-800/60 border border-slate-700/30 text-slate-350 flex items-center justify-center text-xs font-bold">
               {user.username.substring(0, 2).toUpperCase()}
             </div>
             <div className="min-w-0 flex-1">
               <p className="text-xs font-bold text-slate-200 truncate">{user.username}</p>
-              <p className="text-[9px] font-bold text-blue-500 uppercase tracking-wider truncate">{user.role.replace('_', ' ')}</p>
+              <p className="text-[9px] font-bold text-slate-400 uppercase tracking-wider truncate">{user.role.replace('_', ' ')}</p>
             </div>
           </div>
           <button
@@ -264,7 +264,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
       {/* Center Dynamic Panel */}
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden relative">
         {/* Top Header */}
-        <header className="h-16 bg-slate-900/40 backdrop-blur-md border-b border-slate-800 px-6 flex items-center justify-between shrink-0 relative z-20">
+        <header className="h-16 clay-header px-6 flex items-center justify-between shrink-0 relative z-20">
           <div className="flex items-center gap-4">
             <div>
               <span className="text-[9px] font-extrabold text-slate-500 tracking-wider uppercase">Live Operations Console</span>
@@ -278,30 +278,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             </span>
           </div>
 
-          {/* Infrastructure Health Panel */}
-          <div className="hidden lg:flex items-center gap-6 text-xs border-r border-slate-800 pr-6 mr-6">
-            <div className="flex items-center gap-2">
-              <Cpu className="w-4 h-4 text-slate-500 animate-pulse" />
-              <div>
-                <span className="text-[9px] text-slate-500 font-bold uppercase block leading-none">GPU VRAM</span>
-                <span className="font-mono text-slate-300 font-bold leading-none">72% load</span>
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <Activity className="w-4 h-4 text-emerald-500" />
-              <div>
-                <span className="text-[9px] text-slate-500 font-bold uppercase block leading-none">Asterisk PBX</span>
-                <span className="font-mono text-emerald-400 font-bold leading-none">Connected</span>
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <Database className="w-4 h-4 text-blue-500" />
-              <div>
-                <span className="text-[9px] text-slate-500 font-bold uppercase block leading-none">Model pipeline</span>
-                <span className="text-blue-400 font-bold leading-none">Qwen 3B / Whisper</span>
-              </div>
-            </div>
-          </div>
+
 
           {/* Alarm Notifications */}
           <div className="flex items-center gap-3">
@@ -325,7 +302,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                     {unreadCount > 0 && (
                       <button
                         onClick={markAllAsRead}
-                        className="text-[10px] text-blue-500 hover:text-blue-400 font-bold transition-all"
+                        className="text-[10px] text-slate-350 hover:text-slate-200 font-bold transition-all"
                       >
                         Mark all read
                       </button>
@@ -343,7 +320,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                         <div
                           key={n._id}
                           className={`p-4 hover:bg-slate-800/40 transition-colors flex gap-3 ${
-                            !n.readStatus ? 'bg-blue-600/5' : ''
+                            !n.readStatus ? 'bg-slate-800/20' : ''
                           }`}
                         >
                           <div className="mt-0.5 shrink-0">

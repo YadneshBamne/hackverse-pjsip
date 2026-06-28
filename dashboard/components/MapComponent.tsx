@@ -35,14 +35,14 @@ interface MapProps {
 }
 
 export default function MapComponent({ heatmaps, clusters }: MapProps) {
-  // Central coordinates (Delhi standard coordinates matching the backend simulated response)
-  const defaultCenter: [number, number] = [28.6139, 77.2090];
+  // Central coordinates (Thane standard coordinates matching the backend simulated response)
+  const defaultCenter: [number, number] = [19.2183, 72.9781];
 
   const getPriorityColor = (p: string) => {
     switch (p.toLowerCase()) {
       case 'urgent': return '#ef4444';
       case 'high': return '#f97316';
-      default: return '#3b82f6';
+      default: return '#94a3b8';
     }
   };
 

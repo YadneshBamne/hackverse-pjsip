@@ -198,7 +198,7 @@ export default function SessionTranscriptMonitor() {
     return (
       <div className="h-full w-full flex items-center justify-center text-slate-500">
         <div className="flex flex-col items-center gap-3">
-          <svg className="animate-spin h-6 w-6 text-blue-500" fill="none" viewBox="0 0 24 24">
+          <svg className="animate-spin h-6 w-6 text-slate-400" fill="none" viewBox="0 0 24 24">
             <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
             <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
           </svg>
@@ -257,7 +257,7 @@ export default function SessionTranscriptMonitor() {
         {/* Split screen conversation titles */}
         <div className="grid grid-cols-2 border-b border-slate-800/80 bg-slate-950/30 text-center font-mono text-[10px] font-black text-slate-500 uppercase tracking-widest shrink-0 py-2">
           <div className="border-r border-slate-800/50 flex items-center justify-center gap-1.5 py-1">
-            <User className="w-3.5 h-3.5 text-blue-500" />
+            <User className="w-3.5 h-3.5 text-slate-400" />
             <span>Citizen Channel</span>
           </div>
           <div className="flex items-center justify-center gap-1.5 py-1">
@@ -282,10 +282,10 @@ export default function SessionTranscriptMonitor() {
                   {/* Left Column: User */}
                   <div className="w-full">
                     {isUser ? (
-                      <div className={`mr-2 rounded-2xl p-4 shadow-xl relative border bg-blue-600/5 border-blue-500/20 text-slate-200 rounded-tr-none`}>
+                      <div className={`mr-2 rounded-2xl p-4 shadow-xl relative border bg-slate-900/40 border-slate-800/50 text-slate-200 rounded-tr-none`}>
                         <div className="flex items-center justify-between gap-4 mb-2">
                           <div className="flex items-center gap-1.5">
-                            <span className="text-[9px] font-black uppercase tracking-wider text-blue-400 font-mono">
+                            <span className="text-[9px] font-black uppercase tracking-wider text-slate-350 font-mono">
                               Citizen
                             </span>
                             {getSentimentIcon(turn.sentiment || session.sentiment)}
@@ -345,7 +345,7 @@ export default function SessionTranscriptMonitor() {
         {/* Caller Card */}
         <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-blue-600/10 border border-blue-500/20 text-blue-400 flex items-center justify-center font-bold font-mono">
+            <div className="w-10 h-10 rounded-xl bg-slate-850/50 border border-slate-800/50 text-slate-350 flex items-center justify-center font-bold font-mono">
               {session.callerId.substring(0, 2)}
             </div>
             <div>
@@ -357,7 +357,7 @@ export default function SessionTranscriptMonitor() {
           <div className="grid grid-cols-2 gap-3 text-xs border-t border-b border-slate-850 py-3.5">
             <div>
               <span className="text-slate-500 font-semibold block mb-0.5 font-mono text-[9px] uppercase tracking-wider">Helpline Line</span>
-              <span className="font-mono text-slate-350">ARI Extension 900</span>
+              <span className="font-mono text-slate-350">Extension 900</span>
             </div>
             <div>
               <span className="text-slate-500 font-semibold block mb-0.5 font-mono text-[9px] uppercase tracking-wider">Detected Lang</span>
@@ -367,7 +367,7 @@ export default function SessionTranscriptMonitor() {
 
           {session.qualityMetrics && (
             <div className="p-3 bg-slate-950/40 rounded-xl border border-slate-850 space-y-2 text-[10px] font-mono">
-              <span className="text-slate-500 font-black uppercase text-[8px] tracking-wider block">WebRTC Quality Telemetry</span>
+              <span className="text-slate-500 font-black uppercase text-[8px] tracking-wider block">Call Quality Telemetry</span>
               <div className="flex justify-between">
                 <span className="text-slate-450">Interruption Count:</span>
                 <span className="text-slate-300 font-bold">{session.qualityMetrics.interruptionCount || 0}</span>
@@ -399,7 +399,7 @@ export default function SessionTranscriptMonitor() {
             <button
               onClick={() => handleIntervention('listen')}
               disabled={actionLoading || session.status !== 'active'}
-              className="p-3 bg-slate-950 border border-slate-800 hover:bg-slate-800 hover:border-slate-700 disabled:opacity-50 text-blue-400 rounded-xl transition-all flex flex-col items-center gap-1.5 text-[11px] font-bold shadow-sm"
+              className="p-3 bg-slate-950 border border-slate-800 hover:bg-slate-800 hover:border-slate-700 disabled:opacity-50 text-slate-350 rounded-xl transition-all flex flex-col items-center gap-1.5 text-[11px] font-bold shadow-sm"
             >
               <Volume2 className="w-5 h-5" />
               <span>Snoop Listen</span>
@@ -434,7 +434,7 @@ export default function SessionTranscriptMonitor() {
           </div>
 
           {actionFeedback && (
-            <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-850 text-[10px] font-semibold text-center italic text-blue-400 font-mono">
+            <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-850 text-[10px] font-semibold text-center italic text-slate-350 font-mono">
               {actionFeedback}
             </div>
           )}
@@ -458,7 +458,7 @@ export default function SessionTranscriptMonitor() {
                       <span className="text-[10px] font-mono font-bold text-slate-350">{t.ticketId}</span>
                       <span className={`text-[8px] font-extrabold px-1.5 rounded border uppercase ${
                         t.priority === 'urgent' ? 'bg-red-500/20 text-red-400 border-red-500/20' : 
-                        (t.priority === 'high' ? 'bg-orange-500/20 text-orange-400 border-orange-500/20' : 'bg-blue-500/20 text-blue-400 border-blue-500/20')
+                        (t.priority === 'high' ? 'bg-orange-500/20 text-orange-400 border-orange-500/20' : 'bg-slate-800/30 text-slate-350 border-slate-800/50')
                       }`}>
                         {t.priority}
                       </span>
